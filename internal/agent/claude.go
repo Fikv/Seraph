@@ -23,15 +23,30 @@ func (Claude) Args(s Spec) []string {
 	switch s.Approval {
 	case ApprovalYolo:
 		args = append(args, "--permission-mode", "bypassPermissions")
-	case ApprovalReadOnly, ApprovalAsk:
+	case ApprovalReadOnly:
+		args = append(args, "--allowedTools", withAllowed("Read,Grep,Glob", s.AllowTools))
+	case ApprovalAsk:
 		args = append(args, "--allowedTools", "Read,Grep,Glob")
 	case ApprovalTest:
-		args = append(args, "--permission-mode", "acceptEdits", "--allowedTools", testAllowedTools())
+		args = append(args, "--permission-mode", "acceptEdits", "--allowedTools", withAllowed(testAllowedTools(), s.AllowTools))
+	case ApprovalCheck:
+		args = append(args, "--allowedTools", checkAllowedTools())
+	case ApprovalConfirm:
+		args = append(args, "--permission-mode", "acceptEdits", "--allowedTools", withAllowed(testAllowedTools(), s.AllowTools))
+		if len(s.Permit) > 0 {
+			args = append(args, "--permission-prompt-tool", PermitTool)
+		}
 	default:
 		args = append(args, "--permission-mode", "acceptEdits")
+		if len(s.AllowTools) > 0 {
+			args = append(args, "--allowedTools", withAllowed("", s.AllowTools))
+		}
 	}
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
+	}
+	if cfg := mcpConfig(s); cfg != "" {
+		args = append(args, "--mcp-config", cfg)
 	}
 	args = append(args, "--settings", noAttribution)
 	if s.SystemPrompt != "" {

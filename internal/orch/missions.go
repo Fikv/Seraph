@@ -36,6 +36,7 @@ var roleIdentity = map[store.Role]string{
 	store.RoleReviewer:   "Your role: Code Reviewer with a fresh context. You did not write this code and you do not change it.",
 	store.RoleTester:     "Your role: Tester. You write and run tests against the acceptance criteria. You do not fix product code.",
 	store.RoleAcceptance: "Your role: Product Owner doing acceptance. You judge the result against the acceptance criteria; you do not change code.",
+	store.RoleValidator:  "Your role: Validator, the last gate before this work is merged and pushed. You did not do this work. You run checks; you never change files.",
 }
 
 var RoleNames = map[store.Role]string{
@@ -47,6 +48,7 @@ var RoleNames = map[store.Role]string{
 	store.RoleReviewer:     "Reviewer",
 	store.RoleTester:       "Tester",
 	store.RoleAcceptance:   "Acceptance",
+	store.RoleValidator:    "Validator",
 }
 
 type RoleConfig struct {
@@ -59,7 +61,7 @@ func roleKey(r store.Role) string { return "role:" + string(r) }
 
 func readOnlyRole(r store.Role) bool {
 	switch r {
-	case store.RoleDev, store.RoleTester:
+	case store.RoleDev, store.RoleTester, store.RoleValidator:
 		return false
 	}
 	return true
@@ -100,10 +102,14 @@ func (m *Manager) missionRole(missionID string, r store.Role) RoleConfig {
 		c = RoleConfig{Agent: firstNonEmpty(d.Agent, "claude"), Model: d.Model}
 	}
 	switch {
+	case r == store.RoleValidator:
+		c.Approval = agent.ApprovalCheck
 	case readOnlyRole(r):
 		c.Approval = agent.ApprovalReadOnly
 	case c.Approval == "" && d.Approval == agent.ApprovalYolo:
 		c.Approval = agent.ApprovalYolo
+	case c.Approval == "" && d.Approval == agent.ApprovalConfirm:
+		c.Approval = agent.ApprovalConfirm
 	case c.Approval == "" || c.Approval == agent.ApprovalSafe:
 		c.Approval = agent.ApprovalTest
 	}
@@ -123,6 +129,7 @@ type MissionOpts struct {
 	ProjectID string
 	TodoID    string
 	Dev       *RoleConfig
+	FromRef   string
 }
 
 func missionRoleKey(missionID string, r store.Role) string {
@@ -144,11 +151,11 @@ func (m *Manager) StartMission(o MissionOpts) (store.Mission, error) {
 		Title:     firstNonEmpty(o.Title, titleFrom(o.Goal)),
 		Goal:      strings.TrimSpace(o.Goal),
 		Repo:      repo,
-		Base:      workspace.CurrentBranch(repo),
+		Base:      firstNonEmpty(o.FromRef, workspace.CurrentBranch(repo)),
 		Phase:     store.PhaseSpec,
 		State:     store.MissionRunning,
 	}
-	dir, branch, err := workspace.CreateFrom(store.Home(), repo, "m-"+ms.ID, "HEAD")
+	dir, branch, err := workspace.CreateFrom(store.Home(), repo, "m-"+ms.ID, firstNonEmpty(o.FromRef, "HEAD"))
 	if err != nil {
 		return store.Mission{}, err
 	}
@@ -889,6 +896,8 @@ func artifactName(n store.Node, all []store.Node) string {
 	}
 	return fmt.Sprintf("dev-%d-%s.md", idx, slug(n.Title))
 }
+
+func (m *Manager) ResultText(id string) string { return m.resultText(id) }
 
 func (m *Manager) resultText(id string) string {
 	evs, _ := m.Log(id)

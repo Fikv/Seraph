@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"seraph/internal/workspace"
 	"strings"
 	"time"
 
@@ -19,8 +20,18 @@ func (m *Model) View() string {
 	if m.w == 0 || m.h == 0 {
 		return ""
 	}
+	if m.skipRender && m.lastView != "" {
+		m.skipRender = false
+		return m.lastView
+	}
+	m.skipRender = false
 	m.zoneIDs = m.zoneIDs[:0]
-	return zone.Scan(m.screen())
+	screen := m.screen()
+	if p, ok := m.currentPermission(); ok {
+		screen = m.overlay(m.permissionView(p))
+	}
+	m.lastView = zone.Scan(screen)
+	return m.lastView
 }
 
 func (m *Model) screen() string {
@@ -30,6 +41,9 @@ func (m *Model) screen() string {
 	case scrDetail:
 		return m.detailView()
 	case scrNew:
+		if m.composeTeam {
+			return m.overlay(m.composeView("⟁ NEW ORCHESTRATOR · a lead that builds and runs its own team", "start"))
+		}
 		return m.overlay(m.composeView("☩ SUMMON A WORKER", "summon"))
 	case scrPlanGoal:
 		return m.overlay(m.composeView("✦ DIVINE A PLAN", "plan"))
@@ -51,6 +65,10 @@ func (m *Model) screen() string {
 		return m.overlay(m.modelPickerView())
 	case scrMissions:
 		return m.missionsView()
+	case scrRelease:
+		return m.releaseView()
+	case scrTeam:
+		return m.teamView()
 	case scrDiff:
 		return m.diffView()
 	case scrTodos:
@@ -76,6 +94,13 @@ func (m *Model) header() string {
 			mc += sGold.Render(fmt.Sprintf(" ⏸%d", waiting))
 		}
 		counts = mc + "  " + counts
+	}
+	if m.view == viewCommand && m.scr == scrBoard {
+		counts = m.commandCounts()
+		if lipgloss.Width(counts) > m.w/2 {
+			conductors, solos := m.commandItems()
+			counts = sLavender.Render(fmt.Sprintf("⟁ %d", len(conductors))) + "  " + sFaint.Render(fmt.Sprintf("◇ %d", len(solos)))
+		}
 	}
 	right := m.modelLabel() + sDim.Render(" · ") + approvalLabel(string(m.opt.Approval)) + sDim.Render("   ") + counts
 	if lipgloss.Width(right) > m.w/2 {
@@ -116,7 +141,9 @@ func (m *Model) boardView() string {
 	ls := m.lanes()
 
 	var body string
-	if len(ls[0])+len(ls[1])+len(ls[2]) == 0 {
+	if m.view == viewCommand {
+		body = m.commandView(bodyH)
+	} else if len(ls[0])+len(ls[1])+len(ls[2]) == 0 {
 		body = m.emptyView(bodyH)
 	} else {
 		gap := 2
@@ -132,17 +159,19 @@ func (m *Model) boardView() string {
 	}
 
 	keys := hints(m.w,
-		m.chip("m", "☰", "menu"), m.chip("n", "n", "summon"), m.chip("p", "p", "plan"), m.chip("enter", "⏎", "open"), m.chip("g", "g", "project"), m.chip("t", "t", "todo"), m.chip("o", "o", "notes"), m.chip("v", "v", "diff"), m.chip("c", "c", "mcp"),
+		m.chip("m", "☰", "menu"), m.chip("b", "b", map[viewMode]string{viewCommand: "board view", viewBoard: "command view"}[m.view]), m.chip("N", "N", "orchestrator"), m.chip("n", "n", "worker"), m.chip("p", "p", "plan"), m.chip("enter", "⏎", "open"), m.chip("g", "g", "project"), m.chip("t", "t", "todo"), m.chip("o", "o", "notes"), m.chip("v", "v", "diff"), m.chip("c", "c", "mcp"),
 		m.chip("r", "r", "resume"), m.chip("x", "x", "stop"), m.chip("d", "d", "release"),
 		m.chip("a", "a", "agent"), m.chip("y", "y", "mode"), m.chip("q", "q", "quit"))
 	return top + "\n" + lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(body) + "\n" + m.flashLine() + "\n" + keys
 }
 
 func (m *Model) emptyView(h int) string {
+	wrap := lipgloss.NewStyle().Width(max(min(m.w-4, 90), 20)).Align(lipgloss.Center)
 	msg := lipgloss.JoinVertical(lipgloss.Center,
 		sGold.Render(spinNow(false)+"  the heavens are quiet  "+spinNow(true)),
 		"",
-		sDim.Render("press ")+sGold.Render("n")+sDim.Render(" to summon a worker or ")+sGold.Render("p")+sDim.Render(" to divine a plan"),
+		wrap.Render(sDim.Render("press ")+sGold.Render("N")+sDim.Render(" for an orchestrator that plans, delegates to a team and lands the work on your branch")),
+		wrap.Render(sDim.Render("or ")+sGold.Render("n")+sDim.Render(" for a single worker in its own worktree · ")+sGold.Render("p")+sDim.Render(" to divine a plan")),
 	)
 	return lipgloss.Place(m.w, h, lipgloss.Center, lipgloss.Center, msg)
 }
@@ -189,30 +218,56 @@ func emptyLane(l lane) string {
 }
 
 func (m *Model) card(s store.Session, w int, selected bool, laneColor t.RGB) string {
+	spin := 0
+	if s.Status == store.StatusWorking || s.Status == store.StatusQueued {
+		spin = (m.frame/3)%len(sparkle) + 1
+	}
+	ck := fmt.Sprintf("%s|%s|%s|%s|%d|%s|%s|%s|%s|%.4f|%s|%s|%s|%d|%t|%t|%v|%d", m.stats.teams[s.ID], m.stats.waitingFor[s.ID], m.stats.badges[s.ID], s.ID, s.UpdatedAt.UnixNano(), s.Status, s.Title, s.LastLine, s.Error,
+		s.Cost, s.Branch, s.Approval, s.Agent, w, selected, m.hover == "card:"+s.ID, laneColor, spin)
+	if box, ok := m.cardMemo[ck]; ok {
+		return m.mark("card:"+s.ID, box)
+	}
+	box := m.renderCard(s, w, selected, laneColor)
+	if m.cardMemo == nil || len(m.cardMemo) > 256 {
+		m.cardMemo = map[string]string{}
+	}
+	m.cardMemo[ck] = box
+	return m.mark("card:"+s.ID, box)
+}
+
+func (m *Model) renderCard(s store.Session, w int, selected bool, laneColor t.RGB) string {
 	inner := max(w-4, 4)
 	l1 := agentGlyph(s.Agent) + " " + sTitle.Render(trunc(s.Title, inner-2))
 
 	var l2 string
-	switch s.Status {
-	case store.StatusWorking, store.StatusQueued:
-		line := s.LastLine
+	switch {
+	case m.stats.waitingFor[s.ID] != "":
+		l2 = sGoldB.Render("⚿ ") + sGold.Render(trunc("asks: "+m.stats.waitingFor[s.ID], inner-2))
+	case s.Status == store.StatusWorking || s.Status == store.StatusQueued:
+		line := prettyLine(s.LastLine)
 		if line == "" {
 			line = "warming its wings…"
 		}
 		l2 = sCyan.Render(sparkle[(m.frame/3)%len(sparkle)]) + " " + sDim.Render(trunc(line, inner-2))
-	case store.StatusFailed:
+	case s.Status == store.StatusFailed:
 		line := s.Error
 		if line == "" {
 			line = s.LastLine
 		}
 		l2 = sRose.Render("✗ " + trunc(line, inner-2))
-	case store.StatusStopped:
+	case s.Status == store.StatusStopped:
 		l2 = sLavender.Render("◇ ") + sDim.Render(trunc(orDefault(s.LastLine, "paused"), inner-2))
 	default:
 		l2 = sGold.Render("✦ ") + sIvory.Render(trunc(orDefault(s.LastLine, "complete"), inner-2))
 	}
 
 	meta := s.ID
+	if b := m.stats.badges[s.ID]; b != "" {
+		meta += " · " + b
+	}
+	if t := m.stats.teams[s.ID]; t != "" {
+		meta += " · " + t
+	}
 	if s.Branch != "" {
 		meta += " · " + s.Branch
 	} else {
@@ -221,8 +276,8 @@ func (m *Model) card(s store.Session, w int, selected bool, laneColor t.RGB) str
 	if s.Cost > 0 {
 		meta += " · " + money(s.Cost)
 	}
-	if s.Approval == string(agent.ApprovalYolo) {
-		meta += " · yolo"
+	if s.Approval == string(agent.ApprovalYolo) || s.Approval == string(agent.ApprovalConfirm) {
+		meta += " · " + s.Approval
 	}
 	l3 := sFaint.Render(trunc(meta, inner))
 
@@ -235,12 +290,12 @@ func (m *Model) card(s store.Session, w int, selected bool, laneColor t.RGB) str
 	case m.hover == "card:"+s.ID:
 		bc = t.Lavender
 	}
-	return m.mark("card:"+s.ID, lipgloss.NewStyle().
+	return lipgloss.NewStyle().
 		Border(border).
 		BorderForeground(bc.Color()).
 		Padding(0, 1).
-		Width(w-2).
-		Render(l1+"\n"+l2+"\n"+l3))
+		Width(w - 2).
+		Render(l1 + "\n" + l2 + "\n" + l3)
 }
 
 func orDefault(s, d string) string {
@@ -255,7 +310,12 @@ func (m *Model) detailView() string {
 	if !ok {
 		return m.boardView()
 	}
-	info1 := agentLabel(s.Agent) + "  " + sTitle.Render(trunc(s.Title, m.w/2)) + "  " + statusPill(s.Status, m.frame)
+	info1 := agentLabel(s.Agent) + "  " + sTitle.Render(trunc(s.Title, m.w/2)) + "  " + statusPill(s.Status, m.frame) + "  " +
+		m.mark("key:ctrl+y", approvalLabel(orDefault(s.Approval, "safe")))
+	if m.chatView {
+		info1 += "  " + sFaint.Render("☰ conversation only")
+	}
+
 	where := sDim.Render("dir ") + sDim.Render(s.Dir)
 	if s.Branch != "" {
 		where = sDim.Render("branch ") + sLavender.Render(s.Branch) + sDim.Render(" off "+orDefault(s.Base, "HEAD")) + sDim.Render("  ·  ") + sMint.Render(orDefault(m.wsSummary, "…")) + sDim.Render("  ·  ") + sFaint.Render(s.Dir)
@@ -263,23 +323,159 @@ func (m *Model) detailView() string {
 	if s.Cost > 0 {
 		where += sDim.Render("  ·  ") + sGold.Render(fmt.Sprintf("$%.3f", s.Cost))
 	}
+	if tl := m.teamLine(s); tl != "" {
+		where = tl + sDim.Render("  ·  ") + where
+	}
+	if s.Role == "orchestrator" && !s.Worktree {
+		where = m.teamLine(s) + sDim.Render("  ·  ") + sDim.Render("in your checkout on ") + sGoldB.Render(s.Branch) + sDim.Render(" (work lands there)")
+	}
 	info3 := m.flashLine()
 	if info3 == "" && s.Error != "" && s.Status != store.StatusWorking {
 		info3 = sRose.Render("✗ " + trunc(s.Error, m.w-3))
 	}
+	if info3 == "" && s.TeamID == "" && s.Role == "" && s.Turns >= 5 {
+		info3 = sFaint.Render(trunc("long conversation with one worker? N starts an orchestrator that delegates to a team, keeps TEAM.md and lands on your branch", m.w))
+	}
 
-	keys := hints(m.w, m.chip("enter", "⏎", "send"), m.chip("esc", "esc", "back"), m.chip("ctrl+g", "ctrl+g", "diff"), key("↑↓ wheel", "scroll"),
-		m.chip("ctrl+x", "ctrl+x", "stop"), m.chip("ctrl+r", "ctrl+r", "resume"))
+	selLabel := "select text"
+	if m.selectMode {
+		selLabel = "mouse back"
+	}
+	viewLabel := "hide thinking"
+	if m.chatView {
+		viewLabel = "show thinking"
+	}
+	keys := hints(m.w, m.chip("enter", "⏎", "send"), m.chip("esc", "esc", "back"), m.chip("tab", "tab", viewLabel), m.chip("ctrl+t", "ctrl+t", selLabel), m.chip("ctrl+o", "ctrl+o", "copy answer"),
+		m.chip("ctrl+y", "ctrl+y", "mode"), m.chip("ctrl+g", "ctrl+g", "diff"), key("↑↓ wheel", "scroll"), m.chip("ctrl+x", "ctrl+x", "stop"), m.chip("ctrl+r", "ctrl+r", "resume"))
+	if m.selectMode {
+		keys = hints(m.w, sGold.Render("✂ SELECT MODE"), sDim.Render("drag to select, ctrl+shift+c copies"), m.chip("ctrl+t", "ctrl+t", "mouse back"))
+	}
+	divider := rule(m.w)
+	switch {
+	case m.stats.waitingFor[s.ID] != "":
+		divider = sGoldB.Render("⚿ waiting for your approval: ") + sIvory.Render(trunc(m.stats.waitingFor[s.ID], max(m.w-30, 5)))
+	case (s.Status == store.StatusWorking || s.Status == store.StatusQueued) && m.mgr.Active(s.ID):
+		divider = workingBar(m.w, time.Since(spinEpoch))
+	}
 	return strings.Join([]string{
 		m.header(),
 		lipgloss.NewStyle().MaxWidth(m.w).Render(info1),
 		lipgloss.NewStyle().MaxWidth(m.w).Render(where),
 		info3,
 		m.vp.View(),
-		rule(m.w),
+		divider,
 		m.fi.View(),
 		keys,
 	}, "\n")
+}
+
+type chatTurn struct {
+	user    string
+	blocks  []string
+	result  string
+	errs    []string
+	hidden  int
+	done    bool
+	isError bool
+	cost    float64
+}
+
+func chatTurns(evs []agent.Event) []chatTurn {
+	var turns []chatTurn
+	cur := -1
+	lastWasText := false
+	ensure := func() {
+		if cur < 0 {
+			turns = append(turns, chatTurn{})
+			cur = 0
+		}
+	}
+	for _, ev := range evs {
+		text := clean(ev.Text)
+		switch ev.Kind {
+		case agent.KindInit:
+			continue
+		case agent.KindUser:
+			turns = append(turns, chatTurn{user: text})
+			cur = len(turns) - 1
+			lastWasText = false
+			continue
+		}
+		ensure()
+		t := &turns[cur]
+		switch ev.Kind {
+		case agent.KindText:
+			if lastWasText && len(t.blocks) > 0 {
+				t.blocks[len(t.blocks)-1] += "\n" + text
+			} else {
+				t.blocks = append(t.blocks, text)
+			}
+			lastWasText = true
+			continue
+		case agent.KindResult:
+			t.done, t.isError, t.cost = true, ev.IsError, ev.Cost
+			t.result = strings.TrimSpace(text)
+		case agent.KindError:
+			t.errs = append(t.errs, text)
+		case agent.KindToolEnd:
+			if ev.IsError {
+				t.hidden++
+			}
+		case agent.KindThinking, agent.KindToolStart, agent.KindSystem:
+			t.hidden++
+		}
+		lastWasText = false
+	}
+	return turns
+}
+
+func (t chatTurn) answer() (string, int) {
+	if t.result != "" && !t.isError {
+		return t.result, len(t.blocks)
+	}
+	if n := len(t.blocks); n > 0 {
+		return t.blocks[n-1], n - 1
+	}
+	return "", 0
+}
+
+func renderChat(evs []agent.Event, agentName string, width int, live bool) string {
+	w := max(width-2, 10)
+	var b strings.Builder
+	turns := chatTurns(evs)
+	for i, t := range turns {
+		running := live && i == len(turns)-1 && !t.done
+		if t.user != "" {
+			b.WriteString("\n" + sLavender.Bold(true).Render("☩ you") + "\n")
+			b.WriteString(md.Render(t.user, w) + "\n")
+		}
+		answer, skipped := t.answer()
+		if running {
+			answer, skipped = "", len(t.blocks)
+		}
+		hidden := t.hidden + skipped
+		if hidden > 0 {
+			label := fmt.Sprintf("∴ %d step", hidden)
+			if hidden != 1 {
+				label += "s"
+			}
+			b.WriteString(sFaint.Render("  "+label+" hidden · tab shows everything") + "\n")
+		}
+		switch {
+		case answer != "":
+			b.WriteString("\n" + sGoldB.Render("✧ "+agentName) + "\n")
+			b.WriteString(md.Render(answer, w) + "\n")
+		case running && len(t.errs) == 0:
+			b.WriteString(sDim.Render("  ✧ working…") + "\n")
+		}
+		for _, e := range t.errs {
+			b.WriteString(sRose.Width(w).Render("✗ "+e) + "\n")
+		}
+		if t.done && t.isError && t.result != "" {
+			b.WriteString(sRose.Width(w).Render("✗ "+t.result) + "\n")
+		}
+	}
+	return strings.TrimLeft(b.String(), "\n")
 }
 
 func renderTranscript(evs []agent.Event, agentName string, width int) string {
@@ -338,8 +534,17 @@ func renderTranscript(evs []agent.Event, agentName string, width int) string {
 }
 
 func (m *Model) targetLine() string {
-	if m.spawnRepo() == "" {
+	repo := m.spawnRepo()
+	if repo == "" {
 		return sRose.Render("no git repo: workers share " + m.opt.Dir)
+	}
+	if m.composeTeam {
+		branch := workspace.CurrentBranch(repo)
+		line := sDim.Render("works in your checkout ") + sIvory.Render(tildeHome(repo)) + sDim.Render(" · lands on ") + sGoldB.Render(branch)
+		if d, _ := workspace.Dirty(repo); d != "" {
+			line += sGold.Render("  ⚠ uncommitted changes: Seraph will not commit over them")
+		}
+		return line
 	}
 	return sDim.Render("each worker gets its own worktree off ") + sLavender.Render(m.repoText)
 }
@@ -347,12 +552,25 @@ func (m *Model) targetLine() string {
 func (m *Model) composeView(title, submit string) string {
 	opts := sDim.Render("model ") + m.chip("tab", "tab", "") + " " + m.mark("key:tab", m.modelLabel()) +
 		sDim.Render("     mode ") + m.chip("ctrl+y", "ctrl+y", "") + " " + m.mark("key:ctrl+y", approvalLabel(string(m.opt.Approval)))
+	kind := sGoldB.Render("◉ worker") + sDim.Render(" one agent, own worktree   ") + sFaint.Render("○ orchestrator")
+	if m.composeTeam {
+		kind = sFaint.Render("○ worker   ") + sGoldB.Render("◉ orchestrator") + sDim.Render(" plans, delegates to subagents, remembers (TEAM.md)")
+	}
+	limits := m.limitsLine(m.modalWidth() - 4)
+	if m.scr == scrNew {
+		toggle := m.chip("ctrl+o", "ctrl+o", "") + " " + m.mark("key:ctrl+o", kind)
+		if m.h < 26 {
+			limits = toggle
+		} else {
+			opts = toggle + "\n" + opts
+		}
+	}
 	body := strings.Join([]string{
 		m.ta.View(),
 		"",
 		opts,
-		m.targetLine(),
-		m.limitsLine(m.modalWidth() - 4),
+		lipgloss.NewStyle().MaxWidth(m.modalWidth() - 4).Render(m.targetLine()),
+		lipgloss.NewStyle().MaxWidth(m.modalWidth() - 4).Render(limits),
 		"",
 		hints(m.modalWidth()-4, m.chip("enter", "⏎", submit), m.chip("alt+enter", "alt+⏎", "newline"), m.chip("esc", "esc", "cancel")),
 	}, "\n")

@@ -41,9 +41,13 @@ const (
 	scrDiff
 	scrModels
 	scrMissions
+	scrRelease
+	scrTeam
 )
 
 const continuePrompt = "Continue where you left off and finish the task."
+
+const TranscriptViewSetting = "transcript_view"
 
 type tickMsg time.Time
 
@@ -130,6 +134,25 @@ type Model struct {
 	notes          *notesState
 	picker         *modelPicker
 	missions       *missionsState
+	release        *releaseState
+	team           *teamState
+	view           viewMode
+	cmdSel         int
+	cmdKey         string
+	cmdTyping      bool
+	cmdInput       textinput.Model
+	mergedMemo     map[string]mergedEntry
+	composeTeam    bool
+	selectMode     bool
+	chatView       bool
+	permitSnooze   map[string]time.Time
+	permAt         time.Time
+	lastView       string
+	skipRender     bool
+	swallowAt      time.Time
+	stats          viewStats
+	nameMemo       map[string]string
+	cardMemo       map[string]string
 	cursorModels   []agent.Model
 	catalogLoading bool
 	catalogErr     string
@@ -174,7 +197,19 @@ func newModel(mgr *orch.Manager, opt Options) *Model {
 
 	m := &Model{mgr: mgr, opt: opt, ta: ta, fi: fi, vp: viewport.New(80, 20)}
 	m.loadCurrentProject()
+	m.permitSnooze = map[string]time.Time{}
+	if mgr.Store().Setting(ViewSetting) == "board" {
+		m.view = viewBoard
+	}
+	m.cmdInput = textinput.New()
+	m.cmdInput.Prompt = "✎ "
+	m.cmdInput.PromptStyle = sGold
+	m.cmdInput.TextStyle = sIvory
+	m.cmdInput.PlaceholderStyle = sFaint
+	m.cmdInput.CharLimit = 8000
+	m.chatView = mgr.Store().Setting(TranscriptViewSetting) == "chat"
 	m.logoStyle = logoStyleFor(mgr.Store().Setting(LogoStyleSetting))
+	defer m.refreshStats()
 	if !opt.AgentSet {
 		if a := mgr.Store().Setting(DefaultAgentSetting); a == "claude" || a == "cursor" {
 			m.opt.Agent = a
@@ -208,6 +243,9 @@ func (m *Model) tickEvery() time.Duration {
 	}
 	if m.scr == scrBoard && m.cornerEmblem() {
 		return 66 * time.Millisecond
+	}
+	if m.scr == scrDetail && m.detailWorking() {
+		return 50 * time.Millisecond
 	}
 	return 110 * time.Millisecond
 }
@@ -286,6 +324,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mgr.SetDefaults(m.defaults())
 			m.lastRefresh = time.Now()
 		}
+		if time.Since(m.stats.at) > time.Second {
+			m.refreshStats()
+			m.followCurrentProject()
+		}
+		if time.Since(m.permAt) > 400*time.Millisecond {
+			m.refreshPermissions()
+		}
 		if m.scr == scrDetail {
 			m.refreshDetail(false)
 		}
@@ -295,6 +340,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case busMsg:
 		m.mgr.Refresh()
 		m.lastRefresh = time.Now()
+		m.refreshStats()
 		return m, waitBus(m.opt.Updates)
 	case catalogMsg:
 		m.catalogLoading = false
@@ -302,6 +348,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.catalogErr = msg.err.Error()
 		} else {
 			m.cursorModels, m.catalogErr = msg.models, ""
+			m.nameMemo = nil
 			if m.picker != nil {
 				m.applyModelFilter()
 			}
@@ -328,6 +375,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 	case tea.KeyMsg:
+		if m.mouseGarbage(msg) {
+			m.skipRender = m.lastView != ""
+			return m, nil
+		}
+		if p, ok := m.currentPermission(); ok && msg.String() != "ctrl+c" {
+			return m.permissionKey(p, msg)
+		}
+		if m.scr == scrBoard && m.view == viewCommand && m.cmdTyping && msg.String() != "ctrl+c" {
+			return m.commandTypingKey(msg)
+		}
 		if msg.String() == "ctrl+c" {
 			if m.planCancel != nil {
 				m.planCancel()
@@ -352,7 +409,7 @@ func (m *Model) modalWidth() int { return min(max(m.w-6, 30), 96) }
 func (m *Model) lanes() [laneCount][]store.Session {
 	var out [laneCount][]store.Session
 	for _, s := range m.mgr.Sessions() {
-		if (m.project != nil && s.ProjectID != m.project.ID) || s.MissionID != "" {
+		if (m.project != nil && s.ProjectID != m.project.ID) || s.MissionID != "" || (s.Role != "" && s.Role != "orchestrator") {
 			continue
 		}
 		l := laneOf(s)
@@ -367,6 +424,15 @@ func (m *Model) lanes() [laneCount][]store.Session {
 }
 
 func (m *Model) selected() (store.Session, bool) {
+	if m.view == viewCommand && m.scr == scrBoard {
+		if it, ok := m.commandCurrent(); ok && it.kind != cmdMission {
+			if live, ok := m.mgr.Get(it.s.ID); ok {
+				return live, true
+			}
+			return it.s, true
+		}
+		return store.Session{}, false
+	}
 	ls := m.lanes()
 	col := ls[m.lane]
 	if len(col) == 0 {
@@ -422,6 +488,10 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.modelsKey(k)
 	case scrMissions:
 		return m.missionsKey(k)
+	case scrRelease:
+		return m.releaseKey(k)
+	case scrTeam:
+		return m.teamKey(k)
 	case scrConfirm:
 		switch key {
 		case "y", "Y":
@@ -445,6 +515,19 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
+	if key == "b" {
+		m.toggleHomeView()
+		return m, nil
+	}
+	if m.view == viewCommand {
+		if mm, cmd, handled := m.commandKey(key); handled {
+			return mm, cmd
+		}
+		switch key {
+		case "left", "right", "h", "l", "tab":
+			return m, nil
+		}
+	}
 	ls := m.lanes()
 	switch key {
 	case "q":
@@ -473,7 +556,7 @@ func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 		}
 	case "n":
-		m.scr = scrNew
+		m.scr, m.composeTeam = scrNew, false
 		m.ta.Reset()
 		m.ta.Placeholder = "describe the task for your worker…"
 		return m, m.ta.Focus()
@@ -507,6 +590,23 @@ func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
 		return m, m.openModelPicker(scrBoard, m.setDefaultModel)
 	case "M":
 		return m, m.openMissions("")
+	case "N":
+		if m.spawnRepo() == "" {
+			m.setFlash("an orchestrator needs a git repository: run seraph inside one or add one to the project", true)
+			return m, nil
+		}
+		m.scr, m.composeTeam = scrNew, true
+		m.ta.Reset()
+		m.ta.Placeholder = "what should the team achieve? the orchestrator plans it, delegates to subagents and reports back…"
+		return m, m.ta.Focus()
+	case "T":
+		if s, ok := m.selected(); ok && s.TeamID != "" {
+			return m, m.openTeam(s.TeamID, scrBoard)
+		}
+	case "w":
+		if s, ok := m.selected(); ok {
+			return m, m.openRelease(store.TargetSession, s.ID, scrBoard)
+		}
 	case "y":
 		m.toggleApproval()
 	case "x":
@@ -532,14 +632,23 @@ func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) toggleApproval() {
-	if m.opt.Approval == agent.ApprovalYolo {
-		m.opt.Approval = agent.ApprovalSafe
-	} else {
+	switch m.opt.Approval {
+	case agent.ApprovalSafe, "":
+		m.opt.Approval = agent.ApprovalConfirm
+		m.setFlash("confirm: edits and test commands run; every other command waits for your y/n", false)
+	case agent.ApprovalConfirm:
 		m.opt.Approval = agent.ApprovalYolo
+		m.setFlash("yolo: agents may run any command without asking", true)
+	default:
+		m.opt.Approval = agent.ApprovalSafe
+		m.setFlash("safe: edits only; commands that need permission are refused", false)
 	}
 }
 
 func (m *Model) openDetail(id string) {
+	if s, ok := m.mgr.Get(id); ok && (s.Role == "orchestrator" || (s.Role == "" && s.MissionID == "" && s.TeamID == "")) {
+		m.cmdKey = "s:" + id
+	}
 	m.openID = id
 	m.scr = scrDetail
 	m.vpVersion = -1
@@ -555,11 +664,18 @@ func (m *Model) refreshDetail(force bool) {
 		m.scr = scrBoard
 		return
 	}
-	evs, ver := m.mgr.Log(m.openID)
+	ver := m.mgr.LogVersion(m.openID)
 	changed := force || ver != m.vpVersion || m.vpWidth != m.vp.Width
 	if changed {
+		evs, v := m.mgr.Log(m.openID)
+		ver = v
 		atBottom := m.vp.AtBottom() || force
-		m.vp.SetContent(renderTranscript(evs, s.Agent, m.vp.Width))
+		if m.chatView {
+			live := (s.Status == store.StatusWorking || s.Status == store.StatusQueued) && m.mgr.Active(s.ID)
+			m.vp.SetContent(renderChat(evs, s.Agent, m.vp.Width, live))
+		} else {
+			m.vp.SetContent(renderTranscript(evs, s.Agent, m.vp.Width))
+		}
 		if atBottom {
 			m.vp.GotoBottom()
 		}
@@ -580,6 +696,7 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.fi.Blur()
 		m.scr = scrBoard
+		restore := m.leaveSelectMode()
 		switch m.backTo {
 		case scrTodos:
 			m.scr = scrTodos
@@ -592,9 +709,14 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.scr = scrMissions
 				m.reloadMissions(true)
 			}
+		case scrTeam:
+			if m.team != nil {
+				m.scr = scrTeam
+				m.reloadTeam(true)
+			}
 		}
 		m.backTo = scrBoard
-		return m, nil
+		return m, restore
 	case "enter":
 		text := strings.TrimSpace(m.fi.Value())
 		if text == "" {
@@ -606,6 +728,51 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.fi.SetValue("")
 		m.refreshDetail(true)
+		return m, nil
+	case "tab":
+		m.chatView = !m.chatView
+		v := "full"
+		if m.chatView {
+			v = "chat"
+		}
+		_ = m.mgr.Store().SetSetting(TranscriptViewSetting, v)
+		m.refreshDetail(true)
+		if m.chatView {
+			m.setFlash("conversation only: your messages and the agent's answers · tab shows thinking and tools", false)
+		} else {
+			m.setFlash("full transcript: thinking, tools and commits · tab hides them", false)
+		}
+		return m, nil
+	case "ctrl+y":
+		s, ok := m.mgr.Get(m.openID)
+		if !ok {
+			return m, nil
+		}
+		next := map[string]agent.Approval{"safe": agent.ApprovalConfirm, "confirm": agent.ApprovalYolo, "yolo": agent.ApprovalSafe}[s.Approval]
+		if next == "" {
+			next = agent.ApprovalConfirm
+		}
+		if next == agent.ApprovalYolo && !s.Worktree {
+			next = agent.ApprovalSafe
+		}
+		if err := m.mgr.SetApproval(m.openID, next); err != nil {
+			m.setFlash(err.Error(), true)
+			return m, nil
+		}
+		m.setFlash("this worker now runs in "+string(next)+" mode from its next message · "+map[agent.Approval]string{
+			agent.ApprovalSafe: "commands and MCP tools that need permission are refused", agent.ApprovalConfirm: "it asks you before commands and MCP tools",
+			agent.ApprovalYolo: "it may run anything in its worktree"}[next], next == agent.ApprovalYolo)
+		return m, nil
+	case "ctrl+l":
+		if s, ok := m.mgr.Get(m.openID); ok && s.TeamID != "" {
+			m.fi.Blur()
+			return m, m.openTeam(s.TeamID, scrDetail)
+		}
+		return m, nil
+	case "ctrl+t":
+		return m, m.toggleSelectMode()
+	case "ctrl+o":
+		m.copyLastAnswer()
 		return m, nil
 	case "ctrl+x":
 		m.mgr.Stop(m.openID)
@@ -640,6 +807,7 @@ func (m *Model) composeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.ta.Blur()
 		m.scr = scrBoard
+		m.composeTeam = false
 		return m, nil
 	case "tab":
 		back := m.scr
@@ -651,6 +819,15 @@ func (m *Model) composeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+y":
 		m.toggleApproval()
 		return m, nil
+	case "ctrl+o":
+		if m.scr == scrNew {
+			if !m.composeTeam && m.spawnRepo() == "" {
+				m.setFlash("an orchestrator needs a git repository", true)
+				return m, nil
+			}
+			m.composeTeam = !m.composeTeam
+		}
+		return m, nil
 	case "enter":
 		text := strings.TrimSpace(m.ta.Value())
 		if text == "" {
@@ -659,6 +836,22 @@ func (m *Model) composeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ta.Blur()
 		if m.scr == scrPlanGoal {
 			return m, m.startPlan(text)
+		}
+		if m.composeTeam {
+			m.composeTeam = false
+			ag, model := m.opt.Agent, m.opt.Model
+			if ag != "claude" {
+				ag, model = "claude", ""
+			}
+			id, err := m.mgr.StartTeam(orch.TeamOpts{Goal: text, Repo: m.spawnRepo(), Dir: m.opt.Dir, ProjectID: m.projectID(), Agent: ag, Model: model, Approval: m.opt.Approval})
+			m.scr = scrBoard
+			if err != nil {
+				m.setFlash("orchestrator failed: "+err.Error(), true)
+				return m, nil
+			}
+			m.openDetail(id)
+			m.setFlash("orchestrator "+id+" is planning · ctrl+l shows its team as it grows", false)
+			return m, textinput.Blink
 		}
 		id, err := m.mgr.Spawn(orch.SpawnOpts{
 			Task: text, Agent: m.opt.Agent, Model: m.opt.Model,

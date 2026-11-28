@@ -72,6 +72,11 @@ func testModel(t *testing.T) *Model {
 		{Name: "beta", Transport: "http", URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "x"}, Claude: true},
 		{Name: "gamma-with-a-really-long-name-that-overflows", Transport: "stdio", Command: "uvx", Status: "error", Error: strings.Repeat("traceback line\t\r", 30)},
 	}}}
+	m.mcp.ext = []mcp.External{
+		{Name: "penpot", Targets: []string{"claude"}, Scope: "user", Server: mcp.Server{Name: "penpot", Transport: "http", URL: "http://localhost:9001/mcp/stream?userToken=SECRETTOKEN"}},
+		{Name: "shared-" + strings.Repeat("long", 10), Targets: []string{"claude", "cursor"}, Scope: "user", Server: mcp.Server{Name: "shared", Transport: "stdio", Command: "npx", Args: []string{"-y", "shared"}, Env: map[string]string{"API_KEY": "x"}}},
+		{Name: "medusa", Targets: []string{"claude"}, Scope: "local", Dir: "/home/u/projekty/" + strings.Repeat("deep/", 10), Server: mcp.Server{Name: "medusa", Transport: "sse", URL: "https://x/sse"}},
+	}
 	entry := mcp.Entry{Name: "io.github.acme/" + strings.Repeat("server", 10), Title: "Acme", Version: "1.0.0", Description: strings.Repeat("a registry description ", 15)}
 	entry.Packages = []mcp.Package{{RegistryType: "npm", Identifier: "@acme/x", Version: "1.0.0"}}
 	for i := 0; i < 9; i++ {
@@ -101,6 +106,7 @@ func testModel(t *testing.T) *Model {
 	}
 	m.loadProjects()
 	seedMissions(t, st, notes, repo)
+	seedTeam(t, st, notes)
 	m.cursorModels = agent.ParseCursorModels("auto - Auto (default)\ngpt-5.3-codex-high - Codex 5.3 High\nclaude-opus-5-5-high - Claude Opus 5.5 1M High\ngemini-3.1-pro - Gemini 3.1 Pro\ngrok-4.7-high - Grok 4.7 High\nmuse-spark-1.3 - Muse Spark 1.3\nkimi-k3 - Kimi K3\nglm-5.2 - GLM 5.2\n" + strings.Repeat("x", 120) + " - " + strings.Repeat("Very long model name ", 8) + "\n")
 	st.SetSetting("limits:claude", `{"agent":"claude","windows":[{"window":"five_hour","utilization":0.62,"resets_at":"`+time.Now().Add(3*time.Hour).Format(time.RFC3339)+`"},{"window":"seven_day","utilization":0.91,"resets_at":"`+time.Now().Add(80*time.Hour).Format(time.RFC3339)+`"}],"captured":"`+time.Now().Format(time.RFC3339)+`"}`)
 
@@ -123,6 +129,7 @@ func testModel(t *testing.T) *Model {
 		Repo: repo, Dir: wt, Branch: branch, Base: "main", Worktree: true, CreatedAt: time.Now(), UpdatedAt: time.Now()})
 	os.WriteFile(filepath.Join(notes, "Links.md"), []byte("---\ntags: [a, b]\n---\n# Links\n\nSee [[Architecture]] and [[Missing|alias]].\n\n```go\nfunc x() {}\n```\n"+strings.Repeat("long paragraph text ", 60)), 0o644)
 	m.mgr.Refresh()
+	m.refreshStats()
 	return m
 }
 
@@ -135,17 +142,27 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.splashStart = time.Now().Add(-700 * time.Millisecond)
 			m.splashDone = false
 		},
-		"splash":        func(m *Model) { m.scr = scrSplash; m.splashDone = true },
-		"board":         func(m *Model) { m.scr = scrBoard },
-		"detail":        func(m *Model) { m.openDetail("s00000") },
-		"new":           func(m *Model) { m.scr = scrNew },
-		"plangoal":      func(m *Model) { m.scr = scrPlanGoal },
-		"planning":      func(m *Model) { m.scr = scrPlanning },
-		"review":        func(m *Model) { m.scr = scrPlanReview },
-		"confirm":       func(m *Model) { m.scr = scrConfirm },
-		"menu":          func(m *Model) { m.scr = scrMenu },
-		"mcp-installed": func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
-		"mcp-browse":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
+		"splash":  func(m *Model) { m.scr = scrSplash; m.splashDone = true },
+		"board":   func(m *Model) { m.scr = scrBoard; m.view = viewBoard },
+		"command": func(m *Model) { m.scr = scrBoard },
+		"command-typing": func(m *Model) {
+			m.scr = scrBoard
+			m.handleKey(keyMsg("i"))
+			m.cmdInput.SetValue(strings.Repeat("long message ", 30))
+		},
+		"command-mission": func(m *Model) { m.scr = scrBoard; m.cmdKey = "m:mplan" },
+		"command-solo":    func(m *Model) { m.scr = scrBoard; m.cmdKey = "s:s00000" },
+		"detail":          func(m *Model) { m.openDetail("s00000") },
+		"new":             func(m *Model) { m.scr = scrNew },
+		"plangoal":        func(m *Model) { m.scr = scrPlanGoal },
+		"planning":        func(m *Model) { m.scr = scrPlanning },
+		"review":          func(m *Model) { m.scr = scrPlanReview },
+		"confirm":         func(m *Model) { m.scr = scrConfirm },
+		"menu":            func(m *Model) { m.scr = scrMenu },
+		"mcp-installed":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
+		"mcp-browse":      func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
+		"mcp-external":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 3 },
+		"mcp-ext-local":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 5 },
 		"mcp-form": func(m *Model) {
 			m.scr = scrMCP
 			m.mcp.tab = 1
@@ -217,6 +234,26 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.handleKey(keyMsg("R"))
 		},
 		"missions-artifact": func(m *Model) { m.openMissions("mplan"); m.handleKey(keyMsg("a")) },
+		"release-fail":      func(m *Model) { m.openRelease(store.TargetSession, "s00000", scrBoard) },
+		"release-merged":    func(m *Model) { m.openRelease(store.TargetSession, "s00003", scrBoard); m.release.armed = "P" },
+		"release-report":    func(m *Model) { m.openRelease(store.TargetSession, "s00000", scrBoard); m.handleKey(keyMsg("a")) },
+		"release-mission":   func(m *Model) { m.openMissions("mdone"); m.handleKey(keyMsg("w")) },
+		"release-none":      func(m *Model) { m.openRelease(store.TargetSession, "s00002", scrBoard) },
+		"permission": func(m *Model) {
+			m.scr = scrBoard
+			m.stats.permissions = []store.Permission{{ID: "p1", SessionID: "s00000", Tool: "Bash", Input: map[string]any{"command": "git push origin main --force-with-lease " + strings.Repeat("--very-long-flag ", 12), "description": strings.Repeat("Push the branch ", 10)}}, {ID: "p2", SessionID: "s00001", Tool: "WebFetch", Input: map[string]any{"url": "https://example.com"}}}
+		},
+		"detail-waiting": func(m *Model) {
+			m.openDetail("s00000")
+			m.stats.waitingFor = map[string]string{"s00000": "Bash: " + strings.Repeat("rm -rf build ", 20)}
+			m.permitSnooze["p1"] = time.Now().Add(time.Hour)
+		},
+		"detail-select": func(m *Model) { m.openDetail("s00000"); m.toggleSelectMode() },
+		"detail-chat":   func(m *Model) { m.openDetail("s00000"); m.handleKey(keyMsg("tab")) },
+		"team-tree":     func(m *Model) { m.openTeam("o00000", scrBoard); m.team.sel = 3 },
+		"team-notes":    func(m *Model) { m.openTeam("o00000", scrBoard); m.handleKey(keyMsg("n")) },
+		"team-compose":  func(m *Model) { m.scr = scrBoard; m.handleKey(keyMsg("N")); m.ta.SetValue(strings.Repeat("goal ", 40)) },
+		"team-detail":   func(m *Model) { m.openDetail("o00000") },
 		"todo-form-model": func(m *Model) {
 			p := m.projects[0]
 			m.useProject(&p)
@@ -225,8 +262,8 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.todoForm.agent, m.todoForm.model = "cursor", "grok-4.7-high"
 		},
 	}
-	if len(screens) != 34 {
-		t.Fatalf("expected 34 screens under test, got %d", len(screens))
+	if len(screens) != 53 {
+		t.Fatalf("expected 53 screens under test, got %d", len(screens))
 	}
 	for _, sz := range sizes {
 		for name, set := range screens {
@@ -483,6 +520,10 @@ func seedMissions(t *testing.T, st *store.Store, notes, repo string) {
 		}
 	}
 	st.SaveNode(store.Node{ID: "b1", MissionID: "mblock", Role: store.RoleDev, Title: "conflicting", Status: store.NodeFailed, Note: "merge conflict", Position: 1})
+	report := "## Requests\n| push | release step |\n## Problems\n- [blocking] README.md:12 " + strings.Repeat("broken link ", 20) + "\nVERDICT: FAIL"
+	st.SaveRelease(store.Release{ID: "r1", Kind: store.TargetSession, TargetID: "s00000", Title: "Add a very long title " + strings.Repeat("x", 80), Repo: repo, Branch: "seraph/s00000", Base: "main", Status: store.ReleaseFail, Report: report, Note: strings.Repeat("the validator changed files; they were stashed ", 3), SessionID: "s00001"})
+	st.SaveRelease(store.Release{ID: "r2", Kind: store.TargetSession, TargetID: "s00003", Title: "Another done", Repo: repo, Branch: "seraph/s00003", Base: "main", Status: store.ReleasePass, Report: "VERDICT: PASS", MergedAt: time.Now(), MergeSHA: "abc1234"})
+	st.SaveRelease(store.Release{ID: "r3", Kind: store.TargetMission, TargetID: "mdone", Title: "Done one", Repo: repo, Branch: "seraph/m-mdone", Base: "main", Status: store.ReleasePass, Report: "VERDICT: PASS", MergedAt: time.Now(), PushedAt: time.Now()})
 }
 
 func TestMissionsScreenFlow(t *testing.T) {
@@ -531,5 +572,467 @@ func TestMissionsScreenFlow(t *testing.T) {
 	m.handleKey(keyMsg("esc"))
 	if m.scr != scrBoard {
 		t.Fatal("esc returns to the board")
+	}
+}
+
+func TestMouseGarbageFilter(t *testing.T) {
+	m := testModel(t)
+	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+	for _, junk := range []tea.KeyMsg{
+		runes("[<35;77;27M"), runes("<35;60;12M"), runes("[<35;60"), runes("35;60;12M"),
+		{Type: tea.KeyRunes, Runes: []rune("["), Alt: true},
+	} {
+		if !m.mouseGarbage(junk) {
+			t.Errorf("%q must be dropped", junk.String())
+		}
+	}
+	if !m.mouseGarbage(runes("M")) {
+		t.Error("a lone tail right after a fragment must be dropped")
+	}
+	m.swallowAt = time.Time{}
+	for _, ok := range []tea.KeyMsg{runes(";"), runes("5"), runes("M"), runes("a"), runes("<"), {Type: tea.KeyRunes, Runes: []rune("[<35;1;1M stays"), Paste: true}, {Type: tea.KeyEnter}} {
+		if m.mouseGarbage(ok) {
+			t.Errorf("%q is real input and must pass", ok.String())
+		}
+	}
+}
+
+func TestIdleMotionSkipsRender(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 120, 40, scrBoard
+	m.ta.Focus()
+	first := m.View()
+	m.handleMouse(tea.MouseMsg{X: 200, Y: 200, Action: tea.MouseActionMotion})
+	if !m.skipRender || m.View() != first {
+		t.Fatal("motion that changes nothing must reuse the last frame")
+	}
+	if m.skipRender {
+		t.Fatal("the skip flag must reset after one frame")
+	}
+	m.scr = scrNew
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[<35;77;27M")})
+	if strings.Contains(m.ta.Value(), "35;77") {
+		t.Fatalf("mouse garbage leaked into the input: %q", m.ta.Value())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if m.ta.Value() != "x" {
+		t.Fatalf("real typing must reach the input: %q", m.ta.Value())
+	}
+}
+
+func TestReleaseScreen(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 140, 44, scrBoard
+	m.view = viewBoard
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "validation failed") || !strings.Contains(v, "merged") {
+		t.Fatalf("cards must show release state:\n%s", v)
+	}
+	m.lane = laneAscended
+	for i, x := range m.lanes()[laneAscended] {
+		if x.ID == "s00000" {
+			m.idx[laneAscended] = i
+		}
+	}
+	m.handleKey(keyMsg("w"))
+	if m.scr != scrRelease || m.release.id != "s00000" {
+		t.Fatalf("w opens the release of the selected worker: %v", m.scr)
+	}
+	v = ansi.Strip(m.View())
+	for _, want := range []string{"1 VALIDATE", "FAIL", "[blocking] README.md:12", "2 MERGE", "3 PUSH", "send findings", "stashed"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("release view lacks %q", want)
+		}
+	}
+	if strings.Contains(v, " m  merge") {
+		t.Error("a failed validation must not offer merge")
+	}
+	m.handleKey(keyMsg("a"))
+	if !m.release.report {
+		t.Fatal("a opens the report")
+	}
+	m.handleKey(keyMsg("esc"))
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrBoard || m.release != nil {
+		t.Fatal("esc closes the release")
+	}
+	for _, s := range m.mgr.Sessions() {
+		if s.Role == "validator" {
+			t.Fatal("fixture should not contain validator sessions")
+		}
+	}
+}
+
+func TestReleaseSummaryLine(t *testing.T) {
+	if got := summaryLine("No [blocking] problems found.\nVERDICT: PASS"); got != "no blocking problems reported" {
+		t.Fatalf("prose mentioning [blocking] is not a finding: %q", got)
+	}
+	if got := summaryLine("## Problems\n- [blocking] a.go:1 x\n2. [blocking] b.go:2 y\n- [minor] c"); !strings.HasPrefix(got, "2 blocking problems · first: [blocking] a.go:1") {
+		t.Fatalf("summary = %q", got)
+	}
+	if agoText(time.Now()) != "just now" {
+		t.Fatal("agoText")
+	}
+}
+
+func TestWorkingBarBounces(t *testing.T) {
+	w := 60
+	seen := map[int]bool{}
+	prev := -1
+	dir, flips := 0, 0
+	for ms := 0; ms < 4000; ms += 20 {
+		bar := ansi.Strip(workingBar(w, time.Duration(ms)*time.Millisecond))
+		if n := len([]rune(bar)); n != w {
+			t.Fatalf("bar width %d != %d", n, w)
+		}
+		pos := strings.IndexRune(bar, '▰') / len("▰")
+		pos = len([]rune(bar[:strings.IndexRune(bar, '▰')]))
+		seen[pos] = true
+		if prev >= 0 && pos != prev {
+			d := 1
+			if pos < prev {
+				d = -1
+			}
+			if dir != 0 && d != dir {
+				flips++
+			}
+			dir = d
+		}
+		prev = pos
+	}
+	if !seen[0] || !seen[w-barSeg] || flips < 2 {
+		t.Fatalf("the bar must reach both ends and turn back: ends=%v/%v flips=%d", seen[0], seen[w-barSeg], flips)
+	}
+}
+
+func TestPermissionModal(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 120, 40, scrBoard
+	m.stats.permissions = []store.Permission{{ID: "px", SessionID: "s00000", Tool: "Bash", Input: map[string]any{"command": "git push origin main"}}}
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"PERMISSION", "git push origin main", "allow once", "always allow `git push …`", "deny"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("modal lacks %q", want)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m.scr != scrBoard {
+		t.Fatal("keys must go to the modal, not the board (n would open a new worker)")
+	}
+	m.stats.permissions = []store.Permission{{ID: "py", SessionID: "s00000", Tool: "Bash", Input: map[string]any{"command": "rm -rf x"}}}
+	m.permAt = time.Now()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if _, ok := m.currentPermission(); ok {
+		t.Fatal("esc snoozes the request")
+	}
+}
+
+func TestChatViewHidesProcess(t *testing.T) {
+	evs := []agent.Event{
+		{Kind: agent.KindUser, Text: "write the README"},
+		{Kind: agent.KindInit},
+		{Kind: agent.KindThinking, Text: "SECRET-THOUGHT"},
+		{Kind: agent.KindText, Text: "NARRATION I will read files first"},
+		{Kind: agent.KindToolStart, Tool: "Bash", Text: "TOOLCALL cat package.json"},
+		{Kind: agent.KindToolEnd},
+		{Kind: agent.KindText, Text: "FINAL README is ready"},
+		{Kind: agent.KindResult, Text: "FINAL README is ready", Cost: 0.01},
+		{Kind: agent.KindSystem, Text: "committed abc on seraph/x"},
+		{Kind: agent.KindUser, Text: "now push it"},
+		{Kind: agent.KindToolStart, Tool: "Bash", Text: "git push"},
+		{Kind: agent.KindError, Text: "BOOM permission denied"},
+	}
+	out := ansi.Strip(renderChat(evs, "claude", 100, false))
+	for _, want := range []string{"write the README", "FINAL README is ready", "now push it", "BOOM permission denied", "steps hidden"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("chat view lacks %q:\n%s", want, out)
+		}
+	}
+	for _, hidden := range []string{"SECRET-THOUGHT", "NARRATION", "TOOLCALL", "committed abc"} {
+		if strings.Contains(out, hidden) {
+			t.Errorf("chat view must hide %q", hidden)
+		}
+	}
+	if strings.Count(out, "FINAL README is ready") != 1 {
+		t.Error("the final answer must appear once")
+	}
+	running := ansi.Strip(renderChat(evs[:5], "claude", 100, true))
+	if !strings.Contains(running, "working…") || strings.Contains(running, "NARRATION") {
+		t.Errorf("a running turn shows a placeholder, not narration:\n%s", running)
+	}
+	if stopped := ansi.Strip(renderChat(evs[:5], "claude", 100, false)); !strings.Contains(stopped, "NARRATION") {
+		t.Error("a turn that ended without a result shows the last thing the agent said")
+	}
+	full := ansi.Strip(renderTranscript(evs, "claude", 100))
+	if !strings.Contains(full, "SECRET-THOUGHT") || !strings.Contains(full, "TOOLCALL") {
+		t.Error("the full view keeps everything")
+	}
+}
+
+func TestChatViewToggleSticks(t *testing.T) {
+	m := testModel(t)
+	m.w, m.h = 120, 40
+	m.openDetail("s00000")
+	m.handleKey(keyMsg("tab"))
+	if !m.chatView || m.mgr.Store().Setting(TranscriptViewSetting) != "chat" {
+		t.Fatal("tab switches to the conversation view and remembers it")
+	}
+	if strings.Contains(ansi.Strip(m.vp.View()), "⟢ Bash") {
+		t.Fatal("tool calls must be hidden")
+	}
+	m2 := newModel(m.mgr, m.opt)
+	if !m2.chatView {
+		t.Fatal("the choice must survive a restart")
+	}
+	m.handleKey(keyMsg("tab"))
+	m.vp.GotoTop()
+	if m.chatView || m.mgr.Store().Setting(TranscriptViewSetting) != "full" || !strings.Contains(ansi.Strip(m.vp.View()), "Bash") {
+		t.Fatal("tab brings the full transcript back")
+	}
+}
+
+func TestMCPExternalRows(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 150, 44, scrMCP
+	m.mcp.tab, m.mcp.sel = 0, 0
+	for i := 0; i < 3; i++ {
+		m.handleKey(keyMsg("down"))
+	}
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"ADDED OUTSIDE SERAPH · 3", "penpot", "Claude Code (user scope)", "userToken=••••", "import into Seraph"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("mcp view lacks %q", want)
+		}
+	}
+	if strings.Contains(v, "SECRETTOKEN") {
+		t.Fatal("tokens must never be shown")
+	}
+	m.mcp.sel = 5
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "do not see it") {
+		t.Error("local-scope servers must warn that workers miss them")
+	}
+}
+
+func TestTrustAndWorkerMode(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 150, 44, scrMCP
+	m.mcp.tab, m.mcp.sel = 0, 3
+	m.handleKey(keyMsg("a"))
+	if !mcp.IsTrusted(m.mgr.Store(), "penpot") {
+		t.Fatal("a trusts the selected external server")
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "penpot ⚡") || !strings.Contains(v, "mcp__penpot") {
+		t.Fatalf("trusted servers are marked:\n%s", v)
+	}
+	m.handleKey(keyMsg("a"))
+	if mcp.IsTrusted(m.mgr.Store(), "penpot") {
+		t.Fatal("a again untrusts")
+	}
+	m.scr = scrBoard
+	m.openDetail("s00000")
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlY})
+	if s, _ := m.mgr.Get("s00000"); s.Approval != "confirm" {
+		t.Fatalf("ctrl+y switches the worker to confirm, got %s", s.Approval)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlY})
+	if s, _ := m.mgr.Get("s00000"); s.Approval != "safe" {
+		t.Fatalf("a shared-dir worker skips yolo, got %s", s.Approval)
+	}
+	m.stats.permissions = []store.Permission{{ID: "pm", SessionID: "s00000", Tool: "mcp__penpot__execute_code", Input: map[string]any{"code": "penpot.createRectangle()"}}}
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"MCP penpot · execute_code", "penpot.createRectangle()", "c → a"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("MCP permission modal lacks %q", want)
+		}
+	}
+}
+
+func seedTeam(t *testing.T, st *store.Store, notes string) {
+	t.Helper()
+	dir := filepath.Join(notes, "Seraph Teams", "t")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "TEAM.md"), []byte("# Team notebook\n\n## Goal\n\nbuild "+strings.Repeat("things ", 50)+"\n\n### api · now\n\nAPI returns JSON.\n"), 0o644)
+	st.SetSetting("team_dir:o00000", dir)
+	now := time.Now()
+	for _, s := range []store.Session{
+		{ID: "o00000", TeamID: "o00000", Role: "orchestrator", Title: "Orchestrator: Build the shop " + strings.Repeat("and more ", 10), Agent: "claude", Model: "claude-opus-5-5", Status: store.StatusWorking, LastLine: "waiting for 2 agents", Cost: 0.42},
+		{ID: "a00000", TeamID: "o00000", ParentID: "o00000", AgentName: "api-dev", Role: "subagent", Title: "Developer: api-dev", Agent: "claude", Model: "claude-sonnet-5-5", Status: store.StatusWorking, LastLine: strings.Repeat("editing internal/api/handlers.go ", 6)},
+		{ID: "h00000", TeamID: "o00000", ParentID: "a00000", AgentName: "test-helper", Role: "subagent", Title: "Tester: test-helper", Agent: "claude", Status: store.StatusDone, LastLine: "tests pass"},
+		{ID: "u00000", TeamID: "o00000", ParentID: "o00000", AgentName: "ui-dev", Role: "subagent", Title: "Developer: ui-dev", Agent: "cursor", Model: "gpt-5.3-codex", Status: store.StatusFailed, Error: "exit status 1: " + strings.Repeat("boom ", 20)},
+		{ID: "s00009", TeamID: "o00000", ParentID: "o00000", AgentName: "scout", Role: "subagent", Title: "Analyst: scout", Agent: "claude", Model: "claude-haiku-5-5", Approval: "readonly", Status: store.StatusDone, LastLine: "mapped the code"},
+	} {
+		s.Task, s.Dir, s.CreatedAt, s.UpdatedAt = s.Title, "/tmp/x", now, now
+		if s.Approval == "" {
+			s.Approval = "safe"
+		}
+		if err := st.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTeamScreens(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 140, 44, scrBoard
+	m.view = viewBoard
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "⟁ 4 agents") || strings.Contains(v, "api-dev") {
+		t.Fatalf("the board shows the orchestrator with its team size and hides subagents:\n%s", v)
+	}
+	m.openDetail("o00000")
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "⟁ orchestrator · 4 agents") || !strings.Contains(v, "team tree") {
+		t.Fatalf("the orchestrator window shows its team:\n%s", v)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if m.scr != scrTeam {
+		t.Fatal("ctrl+l opens the team tree")
+	}
+	v = ansi.Strip(m.View())
+	for _, want := range []string{"✧ orchestrator", "├─", "api-dev · developer", "└─", "test-helper", "ui-dev", "scout · analyst · read-only", "boom", "4 agents · "} {
+		if !strings.Contains(v, want) {
+			t.Errorf("team tree lacks %q:\n%s", want, v)
+		}
+	}
+	m.handleKey(keyMsg("down"))
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrDetail || m.openID != "a00000" {
+		t.Fatalf("enter opens the agent: %v %s", m.scr, m.openID)
+	}
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrTeam {
+		t.Fatal("esc from an agent returns to the tree")
+	}
+	m.handleKey(keyMsg("n"))
+	if !m.team.notes || !strings.Contains(ansi.Strip(m.View()), "API returns JSON") {
+		t.Fatal("n shows the team notebook")
+	}
+	m.handleKey(keyMsg("esc"))
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrDetail || m.openID != "o00000" {
+		t.Fatalf("esc returns to the orchestrator window: %v %s", m.scr, m.openID)
+	}
+}
+
+func TestChipKeysRoundTrip(t *testing.T) {
+	for _, k := range []string{"ctrl+g", "ctrl+l", "ctrl+n", "ctrl+o", "ctrl+r", "ctrl+t", "ctrl+x", "ctrl+y", "enter", "esc", "tab", "N", "w"} {
+		if got := keyMsg(k).String(); got != k {
+			t.Errorf("chip %q produces %q", k, got)
+		}
+	}
+}
+
+func TestOrchestratorIsVisible(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 160, 44, scrBoard
+	if !strings.Contains(ansi.Strip(m.View()), "N  orchestrator") {
+		t.Fatal("the board hints must offer the orchestrator")
+	}
+	m.handleKey(keyMsg("n"))
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "◉ worker") || !strings.Contains(v, "○ orchestrator") {
+		t.Fatalf("the worker form must offer the orchestrator:\n%s", v)
+	}
+	m.handleKey(keyMsg("ctrl+o"))
+	v = ansi.Strip(m.View())
+	if !m.composeTeam || !strings.Contains(v, "◉ orchestrator") || !strings.Contains(v, "lands on") {
+		t.Fatalf("ctrl+o switches to the orchestrator and shows where work lands:\n%s", v)
+	}
+	m.handleKey(keyMsg("esc"))
+	if m.composeTeam {
+		t.Fatal("esc resets the choice")
+	}
+}
+
+func TestCommandView(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 160, 46, scrBoard
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindUser, Text: "build the shop"})
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindToolStart, Tool: "mcp__seraph_team__spawn_agent", Text: "api-dev"})
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindResult, Text: "FINAL-ANSWER: api-dev and ui-dev are on it"})
+	m.mgr.Refresh()
+	if m.view != viewCommand {
+		t.Fatal("the command view is the home view")
+	}
+	v := ansi.Strip(m.View())
+	ci, si := strings.Index(v, "CONDUCTORS"), strings.Index(v, "SOLO WORKERS")
+	if ci < 0 || si < 0 || ci > si {
+		t.Fatalf("conductors come before solo workers:\n%s", v)
+	}
+	for _, want := range []string{"⟁ Build the shop", "☩ Payments with BLIK", "⏸ your call: plan", "◇ Add a very long title"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("command list lacks %q", want)
+		}
+	}
+	if strings.Contains(v, "◇ Developer: api-dev") {
+		t.Error("subagents are not solo workers")
+	}
+	conductors, _ := m.commandItems()
+	if conductors[0].kind == cmdTeam && conductors[0].urgency > 0 {
+		t.Error("items that need you come first")
+	}
+	m.cmdKey = "s:o00000"
+	v = ansi.Strip(m.View())
+	for _, want := range []string{"✧ orchestrator", "├─", "api-dev · developer", "test-helper", "FINAL-ANSWER", "reply", "tree"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("orchestrator panel lacks %q:\n%s", want, v)
+		}
+	}
+	m.handleKey(keyMsg("i"))
+	if !m.cmdTyping {
+		t.Fatal("i opens the reply box")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m.scr != scrBoard || m.cmdInput.Value() != "n" {
+		t.Fatal("while replying, letters go to the box, not to board shortcuts")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.cmdTyping {
+		t.Fatal("esc closes the reply box")
+	}
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrDetail || m.openID != "o00000" {
+		t.Fatalf("enter opens the conductor: %v %s", m.scr, m.openID)
+	}
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrBoard || m.cmdKey != "s:o00000" {
+		t.Fatal("coming back keeps the conductor selected")
+	}
+	m.cmdKey = "m:mplan"
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrMissions {
+		t.Fatal("enter on a mission opens the missions screen")
+	}
+	m.handleKey(keyMsg("esc"))
+	m.handleKey(keyMsg("b"))
+	if m.view != viewBoard || m.mgr.Store().Setting(ViewSetting) != "board" {
+		t.Fatal("b switches to the board and remembers it")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "IN FLIGHT") {
+		t.Fatal("the board view keeps the lanes")
+	}
+	m.handleKey(keyMsg("b"))
+	if m.view != viewCommand {
+		t.Fatal("b switches back")
+	}
+}
+
+func TestPrettyLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"mcp__seraph_team__merge_agent wc-count": "merging wc-count",
+		"mcp__seraph_team__wait_agents":          "waiting for",
+		"mcp__penpot__execute_code return 1":     "penpot · execute_code return 1",
+		"Bash go test ./...":                     "Bash go test ./...",
+	} {
+		if got := prettyLine(in); got != want {
+			t.Errorf("prettyLine(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

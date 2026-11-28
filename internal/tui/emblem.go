@@ -262,6 +262,9 @@ func (m *Model) emblemHeader() string {
 	counts := sCyan.Render(fmt.Sprintf("⟡ %d in flight", len(ls[laneFlight]))) + sFaint.Render("  ·  ") +
 		sRose.Render(fmt.Sprintf("☩ %d need you", len(ls[laneNeeds]))) + sFaint.Render("  ·  ") +
 		sGold.Render(fmt.Sprintf("✦ %d ascended", len(ls[laneAscended])))
+	if m.view == viewCommand {
+		counts = m.commandCounts()
+	}
 	tag := sFaint.Render("ORCHESTRATE THE CHOIR") + sFaint.Render("  ·  v"+m.opt.Version)
 	spent := sFaint.Render(fmt.Sprintf("%d %s · %s spent", workers, map[bool]string{true: "worker", false: "workers"}[workers == 1], money(cost)))
 	right := []string{
@@ -271,7 +274,7 @@ func (m *Model) emblemHeader() string {
 		counts,
 		spent,
 	}
-	if _, ok := m.mgr.Limits("claude"); ok {
+	if m.stats.hasLimits {
 		if lim := m.claudeLimits(6, true); lipgloss.Width(lim)+lipgloss.Width(tag)+5 <= m.w-artW-8 {
 			right[0] = lim + sFaint.Render("  ·  ") + tag
 		} else if lipgloss.Width(lim) <= m.w-artW-8 {

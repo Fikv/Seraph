@@ -32,6 +32,16 @@ seraph ls                    # list sessions
 seraph rm <id>               # remove worktree + record (branch kept)
 ```
 
+### Command view
+
+The home screen is **Command**. On the left are the **conductors**, meaning orchestrators
+and missions, with whatever needs you first (a permission request, a mission gate, a
+failure), then what is working, then the rest. Below them are **solo workers**. On the right
+is the selected conductor: its live team tree (who works, who is merged), where its work
+lands, its cost and its last answer. `i` replies to it without leaving the screen, `⏎`
+opens it, `T` shows the full tree. `b` switches to the classic board with lanes (in flight
+/ needs you / ascended); the choice is remembered.
+
 ### Board keys
 
 | key | action |
@@ -41,10 +51,15 @@ seraph rm <id>               # remove worktree + record (branch kept)
 | `⏎` | open a session: live transcript, send follow-ups |
 | `r` | resume a stopped/failed worker |
 | `x` / `d` | stop / release a worker |
-| `a` / `y` | model picker / approval mode |
+| `a` / `y` | model picker / approval mode (safe → confirm → yolo) |
 | `g` | projects: switch, create, edit, open notes in Obsidian |
 | `t` | the project todo board |
+| `N` | new orchestrator: a lead agent that delegates to its own team |
+| `T` / `ctrl+l` | the orchestrator's team tree |
 | `M` | missions: a team of agents per goal |
+| `w` | release the selected worker: validate, merge, push |
+| `b` | switch between the Command view and the board |
+| `i` | reply to the selected conductor or worker (Command view) |
 | `m` | menu: keycap tiles for every action |
 | `s` | back to the start screen |
 | `c` | MCP servers: browse, install, test, configure |
@@ -69,6 +84,71 @@ Usage bars come from the `rate_limit_event` Claude Code emits during a run: the
 to reset. They show on the board header, the start screen and the picker, and refresh
 whenever a Claude worker runs. `cursor-agent` does not expose usage, so Seraph only
 shows your Cursor plan.
+
+## Permission modes and the agent window
+
+`y` on the board cycles the mode for new workers (also `-yolo` / `-confirm` on the command line):
+
+| mode | what runs without asking |
+|------|--------------------------|
+| `safe` | file edits; anything that needs permission is refused |
+| `confirm` | file edits and test/build commands; **every other command waits for you** (Claude Code) |
+| `yolo` | everything, inside the worker's worktree |
+
+In `confirm` mode a request such as `git push origin main` pops up on any screen:
+`y` allow once, `a` always allow that command prefix for this worker, `n` deny (the
+agent is told not to work around it), `⏎` open the worker, `esc` later. Compound commands
+(`&&`, `|`, `;`, redirects) always ask. It uses Claude Code's `--permission-prompt-tool`
+with a small MCP server (`seraph permit`); `cursor-agent` has no such hook, so there
+`confirm` behaves like `safe`.
+
+In a worker's window a bar bounces above the input while the agent works. `tab`
+switches between the full transcript and the conversation only: your messages and the
+agent's final answers, with thinking, tool calls and progress notes folded into one
+"∴ N steps hidden" line (errors always show). The choice is remembered. `ctrl+t`
+releases the mouse so you can select text with your terminal (Shift+drag also works in
+Windows Terminal), and `ctrl+o` copies the agent's last answer to the clipboard.
+
+## Releasing: validator, merge, push
+
+Workers and missions commit on their own branch (`seraph/<id>`) in a worktree under
+`~/.seraph`, so your checkout stays untouched until you release. `w` on a card (or on an
+accepted mission) opens the release:
+
+1. **Validate** (`⏎`): an independent validator agent with fresh eyes checks every ask in
+   your request, runs the build, tests and linters, and reads the diff for unrelated
+   changes, leftovers and secrets. It can read and run checks but cannot edit. It ends
+   with PASS or FAIL. On FAIL, `f` sends its findings back to the worker.
+2. **Merge** (`m`): only after a PASS on an unchanged branch, into the base branch of your
+   checkout, which must be on that branch with no uncommitted changes.
+3. **Push** (`P` twice): pushes the base branch to `origin`.
+
+Cards show where each worker stands: `✓ validated`, `✗ validation failed`, `⇢ merged`,
+`↑ pushed`. `R` on the missions screen sets the validator's model too.
+
+## Orchestrator: a lead with its own team
+
+`N` starts an **orchestrator**, a Claude agent you talk to that builds and runs its own team:
+
+- it creates subagents (`spawn_agent`), each in its own worktree branched from the
+  orchestrator's branch, read-only for research and review, with disjoint paths for
+  parallel writers; subagents may have helpers of their own (two levels in total)
+- it waits for them, reads their reports, merges their branches into its own and verifies
+  the result; if it goes idle while they work, Seraph wakes it with their reports
+- every agent sees the team tree and a shared notebook, `TEAM.md` in the project notes,
+  where the plan, decisions, spawns and merges are recorded; agents can message each other
+- for a big, well-defined feature it can start a mission (with your gates) and merge it later
+
+The orchestrator works **directly in your checkout** on the branch you have checked out
+(for example `develop`), so its work and its team's merges land there: Seraph commits its
+changes after each turn, but only if your checkout was clean when the turn started, and only
+one agent works in a checkout at a time. Subagents still get their own worktrees. It pushes
+only when you ask. In the new-task form, `ctrl+o` switches between a worker and an
+orchestrator.
+
+`T` on its card or `ctrl+l` in any team member's window shows the live tree: who works,
+on what model, and whether their work is merged. The orchestrator runs on Claude Code; Cursor subagents get the team context
+in their prompt but not the team tools. The board (TUI) must be open while the team works.
 
 ## Missions: a team in a tree
 
@@ -98,7 +178,7 @@ orchestrator:
   edits plus test and build commands only (`go test`, `npm test`, `pytest`, …).
 - Todos on the todo board start missions. `n` on the board still summons a single
   worker for small things.
-- When the mission is accepted, merge its branch yourself: `git merge seraph/m-<id>`.
+- When the mission is accepted, `w` releases it: validator, merge into the base branch, push.
 
 A mission runs many agent sessions, so it costs a multiple of a single worker.
 
@@ -182,6 +262,18 @@ The board and the start screen show the SERAPH mark: slanted blade letters insid
 built in with a pixel glitch, with a spinning star circling the ring. `seraph logo style line`
 switches to the alternative mark (thin rounded letters with a comet running along a line);
 `seraph logo style orbit` switches back. `SERAPH_LOGO=orbit|line` overrides the setting for one run.
+
+Servers you added directly in Claude Code (`claude mcp add`) or Cursor show up under
+**◇ added outside Seraph**: `t` tests one, `i` imports it so Seraph manages it and `1`/`2`
+share it with the other agent (`seraph mcp import <name>|all` on the command line).
+Claude's *local* (per-directory) servers are flagged, because workers run in worktrees and
+do not load them until you add them to the user scope. Tokens in URLs are always masked.
+
+Agents in `safe` mode cannot use MCP tools that need permission (Claude refuses them in
+headless mode). Either run the worker in `confirm` mode so it asks you, or press `a` on a
+server to **trust** it (`seraph mcp trust <name>`): workers then use all of its tools without
+asking. Read-only roles never get them. `ctrl+y` in a worker's window changes that
+worker's mode for its next message.
 
 ## Storage
 

@@ -66,6 +66,13 @@ func keyMsg(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlR}
 	case "ctrl+y":
 		return tea.KeyMsg{Type: tea.KeyCtrlY}
+	case "ctrl+o":
+		return tea.KeyMsg{Type: tea.KeyCtrlO}
+	case "ctrl+l":
+		return tea.KeyMsg{Type: tea.KeyCtrlL}
+	}
+	if len(s) == 6 && strings.HasPrefix(s, "ctrl+") && s[5] >= 'a' && s[5] <= 'z' {
+		return tea.KeyMsg{Type: tea.KeyType(int(tea.KeyCtrlA) + int(s[5]-'a'))}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -89,6 +96,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	id := m.zoneAt(msg)
 	switch {
 	case msg.Action == tea.MouseActionMotion:
+		if id == m.hover {
+			m.skipRender = m.lastView != ""
+		}
 		m.hover = id
 		return m, nil
 	case msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown:
@@ -100,6 +110,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	kind, arg, _ := strings.Cut(id, ":")
 	switch kind {
 	case "key":
+		if p, ok := m.currentPermission(); ok {
+			return m.permissionKey(p, keyMsg(arg))
+		}
 		return m.handleKey(keyMsg(arg))
 	case "lane":
 		if n, err := strconv.Atoi(arg); err == nil {
@@ -117,6 +130,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case "menu":
 		m.scr = scrBoard
 		return m.handleKey(keyMsg(arg))
+	case "tnode":
+		return m.teamClick(arg)
+	case "cmd":
+		return m.commandClick(arg)
 	case "mission", "mnode", "role":
 		return m.missionClick(kind, arg)
 	case "mcptab", "mcp", "mcpres", "form", "formopt":
@@ -177,6 +194,13 @@ func (m *Model) wheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.handleKey(keyMsg(dir))
+	case scrTeam:
+		if m.team != nil && m.team.notes {
+			var cmd tea.Cmd
+			m.team.vp, cmd = m.team.vp.Update(msg)
+			return m, cmd
+		}
+		return m.handleKey(keyMsg(dir))
 	case scrMissions:
 		if m.missions != nil && m.missions.mode == mmArtifact {
 			var cmd tea.Cmd
@@ -184,6 +208,12 @@ func (m *Model) wheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m.handleKey(keyMsg(dir))
+	case scrRelease:
+		if m.release != nil && m.release.report {
+			var cmd tea.Cmd
+			m.release.vp, cmd = m.release.vp.Update(msg)
+			return m, cmd
+		}
 	case scrBoard, scrPlanReview, scrMCP, scrProjects, scrTodos:
 		return m.handleKey(keyMsg(dir))
 	}
@@ -240,6 +270,8 @@ func (m *Model) menuItems() [][]menuItem {
 			{"v", "V", "diff", hasSel},
 			{"t", "T", "todo board", m.project != nil},
 			{"M", "M", "missions", true},
+			{"N", "N", "orchestrator", m.spawnRepo() != ""},
+			{"w", "W", "release", hasSel},
 			{"c", "C", "MCP servers", true},
 			{"s", "S", "start screen", true},
 			{"esc", "ESC", "close", true},

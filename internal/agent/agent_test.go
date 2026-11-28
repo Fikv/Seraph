@@ -102,3 +102,47 @@ func TestRateLimitAndModels(t *testing.T) {
 		t.Fatal("window labels")
 	}
 }
+
+func TestConfirmModeWiresPermitTool(t *testing.T) {
+	args := Claude{}.Args(Spec{Prompt: "p", Approval: ApprovalConfirm, Permit: []string{"/bin/seraph", "permit", "abc"}})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--permission-prompt-tool " + PermitTool, `"command":"/bin/seraph"`, `"args":["permit","abc"]`, "acceptEdits", "Bash(go test:*)"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args lack %q: %s", want, joined)
+		}
+	}
+	if args[len(args)-1] != "p" || args[len(args)-2] != "--" {
+		t.Fatal("prompt must stay last")
+	}
+	if strings.Contains(strings.Join(Cursor{}.Args(Spec{Prompt: "p", Approval: ApprovalConfirm}), " "), "--force") {
+		t.Fatal("cursor confirm must not force")
+	}
+}
+
+func TestTrustedMCPTools(t *testing.T) {
+	for _, a := range []Approval{ApprovalSafe, ApprovalTest, ApprovalConfirm} {
+		joined := strings.Join(Claude{}.Args(Spec{Prompt: "p", Approval: a, AllowTools: []string{"mcp__penpot"}}), " ")
+		if !strings.Contains(joined, "mcp__penpot") {
+			t.Errorf("%s must allow trusted MCP servers: %s", a, joined)
+		}
+	}
+	for _, a := range []Approval{ApprovalCheck, ApprovalAsk} {
+		if strings.Contains(strings.Join(Claude{}.Args(Spec{Prompt: "p", Approval: a, AllowTools: []string{"mcp__penpot"}}), " "), "mcp__penpot") {
+			t.Errorf("%s is read-only and must not get MCP write tools", a)
+		}
+	}
+}
+
+func TestTeamMCPConfig(t *testing.T) {
+	args := Claude{}.Args(Spec{Prompt: "p", Approval: ApprovalReadOnly, Team: []string{"/bin/seraph", "team", "s1"}, AllowTools: []string{"mcp__seraph_team"}})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{`"seraph_team":{"args":["team","s1"],"command":"/bin/seraph"}`, "Read,Grep,Glob,mcp__seraph_team"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args lack %q: %s", want, joined)
+		}
+	}
+	both := strings.Join(Claude{}.Args(Spec{Prompt: "p", Approval: ApprovalConfirm, Permit: []string{"/s", "permit", "x"}, Team: []string{"/s", "team", "x"}}), " ")
+	if strings.Count(both, "--mcp-config") != 1 || !strings.Contains(both, "seraph_permit") || !strings.Contains(both, "seraph_team") {
+		t.Fatalf("permit and team servers share one --mcp-config: %s", both)
+	}
+}

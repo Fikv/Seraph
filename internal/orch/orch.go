@@ -15,6 +15,7 @@ import (
 	"seraph/internal/bus"
 	"seraph/internal/mcp"
 	"seraph/internal/store"
+	"seraph/internal/team"
 	"seraph/internal/workspace"
 )
 
@@ -22,6 +23,7 @@ const workerPrompt = `You are a Seraph worker, one of several coding agents work
 You run in an isolated git worktree on branch %s; other workers handle other tasks on their own branches.
 Complete the task fully and stay within its scope. Run the project's relevant checks when you can.
 Do not run git add, git commit or git push: Seraph commits your changes on this branch when you finish.
+If the task asks you to push, merge or publish, do everything else and say so: Seraph's release step (an independent validator, then merge into the user's branch and push) does that part after you.
 End with a short summary of what changed.`
 
 const plannerPrompt = `You are the Seraph orchestrator. Split the goal below into 1-5 independent tasks that separate coding agents can do in parallel, each in its own git worktree branched from the current HEAD.
@@ -56,6 +58,11 @@ type SpawnOpts struct {
 	Shared    bool
 	Branch    string
 	Base      string
+	Role      string
+	ID        string
+	ParentID  string
+	TeamID    string
+	AgentName string
 }
 
 const (
@@ -82,6 +89,7 @@ type Manager struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	sched     scheduler
+	tmu       sync.Mutex
 	mmu       sync.Mutex
 	halting   bool
 }
@@ -226,6 +234,26 @@ func (m *Manager) Get(id string) (store.Session, bool) {
 	return *s, true
 }
 
+func (m *Manager) LogVersion(id string) int {
+	m.mu.Lock()
+	local := m.localLog[id]
+	cursor := m.logCursor[id]
+	m.mu.Unlock()
+	if !local {
+		evs, last, err := m.st.ReadLogSince(id, cursor)
+		m.mu.Lock()
+		if err == nil && len(evs) > 0 && m.logCursor[id] == cursor {
+			m.logs[id] = append(m.logs[id], evs...)
+			m.logCursor[id] = last
+			m.versions[id]++
+		}
+		m.mu.Unlock()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.versions[id]
+}
+
 func (m *Manager) Log(id string) ([]agent.Event, int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -278,7 +306,7 @@ func (m *Manager) Spawn(o SpawnOpts) (string, error) {
 	}
 	now := time.Now()
 	s := store.Session{
-		ID:        store.NewID(),
+		ID:        firstNonEmpty(o.ID, store.NewID()),
 		Title:     o.Title,
 		Task:      o.Task,
 		Agent:     o.Agent,
@@ -290,6 +318,10 @@ func (m *Manager) Spawn(o SpawnOpts) (string, error) {
 		TodoID:    o.TodoID,
 		MissionID: o.MissionID,
 		NodeID:    o.NodeID,
+		Role:      o.Role,
+		ParentID:  o.ParentID,
+		TeamID:    o.TeamID,
+		AgentName: o.AgentName,
 		Status:    store.StatusQueued,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -493,6 +525,20 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		Approval:     agent.Approval(snapshot.Approval),
 		SystemPrompt: fmt.Sprintf(workerPrompt, branchOr(snapshot.Branch)),
 	}
+	if snapshot.Role == roleValidatorSession {
+		spec.SystemPrompt = roleRules + "\n" + roleIdentity[store.RoleValidator]
+	}
+	if snapshot.TeamID != "" {
+		sys, dirs, tools := m.teamSystem(snapshot)
+		spec.SystemPrompt = sys
+		spec.AddDirs = append(spec.AddDirs, dirs...)
+		if tools {
+			if exe, err := os.Executable(); err == nil {
+				spec.Team = []string{exe, "team", id}
+				spec.AllowTools = append(spec.AllowTools, team.ToolPrefix)
+			}
+		}
+	}
 	if snapshot.NodeID != "" {
 		sys, dirs := m.nodeSystem(snapshot)
 		spec.SystemPrompt = sys
@@ -509,7 +555,24 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 	if cfg, err := mcp.Load(m.st); err == nil {
 		spec.ApproveMCPs = cfg.AnyCursor()
 	}
+	switch spec.Approval {
+	case agent.ApprovalSafe, agent.ApprovalTest, agent.ApprovalConfirm, agent.ApprovalYolo:
+		for _, n := range mcp.Trusted(m.st) {
+			spec.AllowTools = append(spec.AllowTools, mcp.ToolPattern(n))
+		}
+	}
+	if spec.Approval == agent.ApprovalConfirm {
+		if exe, err := os.Executable(); err == nil {
+			spec.Permit = []string{exe, "permit", id}
+		}
+	}
 
+	checkoutLead := snapshot.Role == roleOrchestrator && !snapshot.Worktree && snapshot.Branch != "" && spec.Approval != agent.ApprovalReadOnly && !ask
+	cleanAtStart := false
+	if checkoutLead {
+		dirty, err := workspace.Dirty(snapshot.Dir)
+		cleanAtStart = err == nil && dirty == ""
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -524,6 +587,18 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		writes := snapshot.Worktree || (snapshot.MissionID != "" && snapshot.Branch != "" && spec.Approval != agent.ApprovalReadOnly)
 		if err == nil && !resultErr && writes && !ask {
 			m.commit(id, snapshot, prompt)
+		}
+		if err == nil && !resultErr && checkoutLead {
+			switch cur := workspace.CurrentBranch(snapshot.Dir); {
+			case cur != snapshot.Branch:
+				m.record(id, agent.Event{Kind: agent.KindError, Text: "your checkout is now on " + cur + ", not " + snapshot.Branch + ": Seraph did not commit", Time: time.Now()})
+			case cleanAtStart:
+				m.commit(id, snapshot, prompt)
+			default:
+				if d, _ := workspace.Dirty(snapshot.Dir); d != "" {
+					m.record(id, agent.Event{Kind: agent.KindSystem, Text: "not committed: your checkout had uncommitted changes before this turn, so the changes stay in the working tree for you to review", Time: time.Now()})
+				}
+			}
 		}
 
 		m.mu.Lock()
@@ -554,6 +629,7 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		snapshot := *s
 		m.mu.Unlock()
 		_ = m.st.Save(snapshot)
+		_ = m.st.ExpirePermissions(id)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			m.record(id, agent.Event{Kind: agent.KindError, Text: err.Error(), Time: time.Now()})
 		}
@@ -564,13 +640,22 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		if snapshot.MissionID != "" && !ask {
 			m.nodeSessionEnded(snapshot)
 		}
+		if snapshot.Role == roleValidatorSession {
+			m.validationEnded(snapshot)
+		}
+		if snapshot.TeamID != "" && !ask {
+			m.teamTurnEnded(snapshot)
+		}
 	}()
 }
 
 func (m *Manager) commit(id string, s store.Session, prompt string) {
-	subject, body := s.Title, s.Task
+	subject, body := strings.TrimPrefix(s.Title, "Orchestrator: "), s.Task
 	if s.Turns > 1 {
 		subject, body = titleFrom(prompt), prompt
+	}
+	if strings.HasPrefix(strings.TrimSpace(prompt), "Seraph:") {
+		subject, body = "Integrate team results", ""
 	}
 	msg := subject
 	if b := strings.TrimSpace(body); b != "" && b != strings.TrimSpace(subject) {
@@ -761,4 +846,70 @@ func (m *Manager) Limits(agentName string) (agent.Limits, bool) {
 		return agent.Limits{}, false
 	}
 	return l, true
+}
+
+func (m *Manager) PendingPermissions() []store.Permission {
+	ps, err := m.st.PendingPermissions()
+	if err != nil {
+		return nil
+	}
+	var out []store.Permission
+	for _, p := range ps {
+		if s, ok := m.Get(p.SessionID); ok && (m.Active(p.SessionID) || s.Status == store.StatusWorking) {
+			out = append(out, p)
+			continue
+		}
+		_ = m.st.ExpirePermissions(p.SessionID)
+	}
+	return out
+}
+
+func (m *Manager) DecidePermission(id string, allow, always bool, message string) error {
+	p, ok, err := m.st.Permission(id)
+	if err != nil || !ok {
+		return fmt.Errorf("no permission request %s", id)
+	}
+	if allow && always {
+		prefix := ""
+		if p.Tool == "Bash" {
+			prefix = store.CommandPrefix(p.Command())
+		}
+		if err := m.st.AddPermitRule(p.SessionID, p.Tool, prefix); err != nil {
+			return err
+		}
+	}
+	status := store.PermDeny
+	if allow {
+		status = store.PermAllow
+	}
+	decided, err := m.st.DecidePermission(id, status, message)
+	if err == nil && !decided {
+		return errors.New("this request was already answered or expired")
+	}
+	m.publish(p.SessionID, true)
+	return err
+}
+
+func (m *Manager) SetApproval(id string, a agent.Approval) error {
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("no session %s", id)
+	}
+	if _, running := m.cancels[id]; running {
+		m.mu.Unlock()
+		return errors.New("the worker is running: change its mode when it stops")
+	}
+	if a == agent.ApprovalYolo && !s.Worktree {
+		m.mu.Unlock()
+		return errors.New("yolo needs a worktree; this worker shares a directory")
+	}
+	s.Approval = string(a)
+	s.UpdatedAt = time.Now()
+	snapshot := *s
+	m.mu.Unlock()
+	err := m.st.Save(snapshot)
+	m.publish(id, true)
+	return err
 }
