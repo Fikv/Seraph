@@ -177,7 +177,7 @@ func (m *Model) teamView() string {
 		var activity string
 		switch {
 		case s.Status == store.StatusWorking || s.Status == store.StatusQueued:
-			activity = sCyan.Render("⟡ ") + sDim.Render(trunc(firstNonEmptyStr(s.LastLine, "starting…"), w-len(indent)-3))
+			activity = sCyan.Render("⟡ ") + sDim.Render(trunc(prettyLine(firstNonEmptyStr(s.LastLine, "starting…")), w-len(indent)-3))
 		case s.Status == store.StatusFailed:
 			activity = sRose.Render(trunc("✗ "+firstNonEmptyStr(s.Error, "failed"), w-len(indent)))
 		case s.Role == "orchestrator":

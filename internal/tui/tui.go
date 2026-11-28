@@ -136,6 +136,12 @@ type Model struct {
 	missions       *missionsState
 	release        *releaseState
 	team           *teamState
+	view           viewMode
+	cmdSel         int
+	cmdKey         string
+	cmdTyping      bool
+	cmdInput       textinput.Model
+	mergedMemo     map[string]mergedEntry
 	composeTeam    bool
 	selectMode     bool
 	chatView       bool
@@ -192,6 +198,15 @@ func newModel(mgr *orch.Manager, opt Options) *Model {
 	m := &Model{mgr: mgr, opt: opt, ta: ta, fi: fi, vp: viewport.New(80, 20)}
 	m.loadCurrentProject()
 	m.permitSnooze = map[string]time.Time{}
+	if mgr.Store().Setting(ViewSetting) == "board" {
+		m.view = viewBoard
+	}
+	m.cmdInput = textinput.New()
+	m.cmdInput.Prompt = "✎ "
+	m.cmdInput.PromptStyle = sGold
+	m.cmdInput.TextStyle = sIvory
+	m.cmdInput.PlaceholderStyle = sFaint
+	m.cmdInput.CharLimit = 8000
 	m.chatView = mgr.Store().Setting(TranscriptViewSetting) == "chat"
 	m.logoStyle = logoStyleFor(mgr.Store().Setting(LogoStyleSetting))
 	defer m.refreshStats()
@@ -367,6 +382,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p, ok := m.currentPermission(); ok && msg.String() != "ctrl+c" {
 			return m.permissionKey(p, msg)
 		}
+		if m.scr == scrBoard && m.view == viewCommand && m.cmdTyping && msg.String() != "ctrl+c" {
+			return m.commandTypingKey(msg)
+		}
 		if msg.String() == "ctrl+c" {
 			if m.planCancel != nil {
 				m.planCancel()
@@ -406,6 +424,15 @@ func (m *Model) lanes() [laneCount][]store.Session {
 }
 
 func (m *Model) selected() (store.Session, bool) {
+	if m.view == viewCommand && m.scr == scrBoard {
+		if it, ok := m.commandCurrent(); ok && it.kind != cmdMission {
+			if live, ok := m.mgr.Get(it.s.ID); ok {
+				return live, true
+			}
+			return it.s, true
+		}
+		return store.Session{}, false
+	}
 	ls := m.lanes()
 	col := ls[m.lane]
 	if len(col) == 0 {
@@ -488,6 +515,19 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
+	if key == "b" {
+		m.toggleHomeView()
+		return m, nil
+	}
+	if m.view == viewCommand {
+		if mm, cmd, handled := m.commandKey(key); handled {
+			return mm, cmd
+		}
+		switch key {
+		case "left", "right", "h", "l", "tab":
+			return m, nil
+		}
+	}
 	ls := m.lanes()
 	switch key {
 	case "q":
@@ -606,6 +646,9 @@ func (m *Model) toggleApproval() {
 }
 
 func (m *Model) openDetail(id string) {
+	if s, ok := m.mgr.Get(id); ok && (s.Role == "orchestrator" || (s.Role == "" && s.MissionID == "" && s.TeamID == "")) {
+		m.cmdKey = "s:" + id
+	}
 	m.openID = id
 	m.scr = scrDetail
 	m.vpVersion = -1

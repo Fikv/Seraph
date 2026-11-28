@@ -132,6 +132,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handleKey(keyMsg(arg))
 	case "tnode":
 		return m.teamClick(arg)
+	case "cmd":
+		return m.commandClick(arg)
 	case "mission", "mnode", "role":
 		return m.missionClick(kind, arg)
 	case "mcptab", "mcp", "mcpres", "form", "formopt":
