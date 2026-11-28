@@ -95,6 +95,13 @@ func (m *Model) header() string {
 		}
 		counts = mc + "  " + counts
 	}
+	if m.view == viewCommand && m.scr == scrBoard {
+		counts = m.commandCounts()
+		if lipgloss.Width(counts) > m.w/2 {
+			conductors, solos := m.commandItems()
+			counts = sLavender.Render(fmt.Sprintf("⟁ %d", len(conductors))) + "  " + sFaint.Render(fmt.Sprintf("◇ %d", len(solos)))
+		}
+	}
 	right := m.modelLabel() + sDim.Render(" · ") + approvalLabel(string(m.opt.Approval)) + sDim.Render("   ") + counts
 	if lipgloss.Width(right) > m.w/2 {
 		right = counts
@@ -134,7 +141,9 @@ func (m *Model) boardView() string {
 	ls := m.lanes()
 
 	var body string
-	if len(ls[0])+len(ls[1])+len(ls[2]) == 0 {
+	if m.view == viewCommand {
+		body = m.commandView(bodyH)
+	} else if len(ls[0])+len(ls[1])+len(ls[2]) == 0 {
 		body = m.emptyView(bodyH)
 	} else {
 		gap := 2
@@ -150,7 +159,7 @@ func (m *Model) boardView() string {
 	}
 
 	keys := hints(m.w,
-		m.chip("m", "☰", "menu"), m.chip("N", "N", "orchestrator"), m.chip("n", "n", "worker"), m.chip("p", "p", "plan"), m.chip("enter", "⏎", "open"), m.chip("g", "g", "project"), m.chip("t", "t", "todo"), m.chip("o", "o", "notes"), m.chip("v", "v", "diff"), m.chip("c", "c", "mcp"),
+		m.chip("m", "☰", "menu"), m.chip("b", "b", map[viewMode]string{viewCommand: "board view", viewBoard: "command view"}[m.view]), m.chip("N", "N", "orchestrator"), m.chip("n", "n", "worker"), m.chip("p", "p", "plan"), m.chip("enter", "⏎", "open"), m.chip("g", "g", "project"), m.chip("t", "t", "todo"), m.chip("o", "o", "notes"), m.chip("v", "v", "diff"), m.chip("c", "c", "mcp"),
 		m.chip("r", "r", "resume"), m.chip("x", "x", "stop"), m.chip("d", "d", "release"),
 		m.chip("a", "a", "agent"), m.chip("y", "y", "mode"), m.chip("q", "q", "quit"))
 	return top + "\n" + lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(body) + "\n" + m.flashLine() + "\n" + keys
@@ -235,7 +244,7 @@ func (m *Model) renderCard(s store.Session, w int, selected bool, laneColor t.RG
 	case m.stats.waitingFor[s.ID] != "":
 		l2 = sGoldB.Render("⚿ ") + sGold.Render(trunc("asks: "+m.stats.waitingFor[s.ID], inner-2))
 	case s.Status == store.StatusWorking || s.Status == store.StatusQueued:
-		line := s.LastLine
+		line := prettyLine(s.LastLine)
 		if line == "" {
 			line = "warming its wings…"
 		}

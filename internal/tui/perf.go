@@ -17,6 +17,7 @@ type viewStats struct {
 	limits          agent.Limits
 	hasLimits       bool
 	activeMissions  int
+	missions        []store.Mission
 	waitingMissions int
 	badges          map[string]string
 	permissions     []store.Permission
@@ -28,6 +29,7 @@ func (m *Model) refreshStats() {
 	s := viewStats{at: time.Now(), permissions: m.stats.permissions, waitingFor: m.stats.waitingFor}
 	s.limits, s.hasLimits = m.mgr.Limits("claude")
 	if all, err := m.mgr.Missions(); err == nil {
+		s.missions = all
 		for _, ms := range all {
 			if m.project != nil && ms.ProjectID != m.project.ID {
 				continue

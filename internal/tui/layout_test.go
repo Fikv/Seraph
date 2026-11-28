@@ -142,19 +142,27 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.splashStart = time.Now().Add(-700 * time.Millisecond)
 			m.splashDone = false
 		},
-		"splash":        func(m *Model) { m.scr = scrSplash; m.splashDone = true },
-		"board":         func(m *Model) { m.scr = scrBoard },
-		"detail":        func(m *Model) { m.openDetail("s00000") },
-		"new":           func(m *Model) { m.scr = scrNew },
-		"plangoal":      func(m *Model) { m.scr = scrPlanGoal },
-		"planning":      func(m *Model) { m.scr = scrPlanning },
-		"review":        func(m *Model) { m.scr = scrPlanReview },
-		"confirm":       func(m *Model) { m.scr = scrConfirm },
-		"menu":          func(m *Model) { m.scr = scrMenu },
-		"mcp-installed": func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
-		"mcp-browse":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
-		"mcp-external":  func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 3 },
-		"mcp-ext-local": func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 5 },
+		"splash":  func(m *Model) { m.scr = scrSplash; m.splashDone = true },
+		"board":   func(m *Model) { m.scr = scrBoard; m.view = viewBoard },
+		"command": func(m *Model) { m.scr = scrBoard },
+		"command-typing": func(m *Model) {
+			m.scr = scrBoard
+			m.handleKey(keyMsg("i"))
+			m.cmdInput.SetValue(strings.Repeat("long message ", 30))
+		},
+		"command-mission": func(m *Model) { m.scr = scrBoard; m.cmdKey = "m:mplan" },
+		"command-solo":    func(m *Model) { m.scr = scrBoard; m.cmdKey = "s:s00000" },
+		"detail":          func(m *Model) { m.openDetail("s00000") },
+		"new":             func(m *Model) { m.scr = scrNew },
+		"plangoal":        func(m *Model) { m.scr = scrPlanGoal },
+		"planning":        func(m *Model) { m.scr = scrPlanning },
+		"review":          func(m *Model) { m.scr = scrPlanReview },
+		"confirm":         func(m *Model) { m.scr = scrConfirm },
+		"menu":            func(m *Model) { m.scr = scrMenu },
+		"mcp-installed":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
+		"mcp-browse":      func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
+		"mcp-external":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 3 },
+		"mcp-ext-local":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 5 },
 		"mcp-form": func(m *Model) {
 			m.scr = scrMCP
 			m.mcp.tab = 1
@@ -254,8 +262,8 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.todoForm.agent, m.todoForm.model = "cursor", "grok-4.7-high"
 		},
 	}
-	if len(screens) != 49 {
-		t.Fatalf("expected 49 screens under test, got %d", len(screens))
+	if len(screens) != 53 {
+		t.Fatalf("expected 53 screens under test, got %d", len(screens))
 	}
 	for _, sz := range sizes {
 		for name, set := range screens {
@@ -617,6 +625,7 @@ func TestReleaseScreen(t *testing.T) {
 	zone.NewGlobal()
 	m := testModel(t)
 	m.w, m.h, m.scr = 140, 44, scrBoard
+	m.view = viewBoard
 	v := ansi.Strip(m.View())
 	if !strings.Contains(v, "validation failed") || !strings.Contains(v, "merged") {
 		t.Fatalf("cards must show release state:\n%s", v)
@@ -871,6 +880,7 @@ func TestTeamScreens(t *testing.T) {
 	zone.NewGlobal()
 	m := testModel(t)
 	m.w, m.h, m.scr = 140, 44, scrBoard
+	m.view = viewBoard
 	v := ansi.Strip(m.View())
 	if !strings.Contains(v, "⟁ 4 agents") || strings.Contains(v, "api-dev") {
 		t.Fatalf("the board shows the orchestrator with its team size and hides subagents:\n%s", v)
@@ -937,5 +947,92 @@ func TestOrchestratorIsVisible(t *testing.T) {
 	m.handleKey(keyMsg("esc"))
 	if m.composeTeam {
 		t.Fatal("esc resets the choice")
+	}
+}
+
+func TestCommandView(t *testing.T) {
+	zone.NewGlobal()
+	m := testModel(t)
+	m.w, m.h, m.scr = 160, 46, scrBoard
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindUser, Text: "build the shop"})
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindToolStart, Tool: "mcp__seraph_team__spawn_agent", Text: "api-dev"})
+	_, _ = m.mgr.Store().AppendLog("o00000", agent.Event{Kind: agent.KindResult, Text: "FINAL-ANSWER: api-dev and ui-dev are on it"})
+	m.mgr.Refresh()
+	if m.view != viewCommand {
+		t.Fatal("the command view is the home view")
+	}
+	v := ansi.Strip(m.View())
+	ci, si := strings.Index(v, "CONDUCTORS"), strings.Index(v, "SOLO WORKERS")
+	if ci < 0 || si < 0 || ci > si {
+		t.Fatalf("conductors come before solo workers:\n%s", v)
+	}
+	for _, want := range []string{"⟁ Build the shop", "☩ Payments with BLIK", "⏸ your call: plan", "◇ Add a very long title"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("command list lacks %q", want)
+		}
+	}
+	if strings.Contains(v, "◇ Developer: api-dev") {
+		t.Error("subagents are not solo workers")
+	}
+	conductors, _ := m.commandItems()
+	if conductors[0].kind == cmdTeam && conductors[0].urgency > 0 {
+		t.Error("items that need you come first")
+	}
+	m.cmdKey = "s:o00000"
+	v = ansi.Strip(m.View())
+	for _, want := range []string{"✧ orchestrator", "├─", "api-dev · developer", "test-helper", "FINAL-ANSWER", "reply", "tree"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("orchestrator panel lacks %q:\n%s", want, v)
+		}
+	}
+	m.handleKey(keyMsg("i"))
+	if !m.cmdTyping {
+		t.Fatal("i opens the reply box")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m.scr != scrBoard || m.cmdInput.Value() != "n" {
+		t.Fatal("while replying, letters go to the box, not to board shortcuts")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.cmdTyping {
+		t.Fatal("esc closes the reply box")
+	}
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrDetail || m.openID != "o00000" {
+		t.Fatalf("enter opens the conductor: %v %s", m.scr, m.openID)
+	}
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrBoard || m.cmdKey != "s:o00000" {
+		t.Fatal("coming back keeps the conductor selected")
+	}
+	m.cmdKey = "m:mplan"
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrMissions {
+		t.Fatal("enter on a mission opens the missions screen")
+	}
+	m.handleKey(keyMsg("esc"))
+	m.handleKey(keyMsg("b"))
+	if m.view != viewBoard || m.mgr.Store().Setting(ViewSetting) != "board" {
+		t.Fatal("b switches to the board and remembers it")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "IN FLIGHT") {
+		t.Fatal("the board view keeps the lanes")
+	}
+	m.handleKey(keyMsg("b"))
+	if m.view != viewCommand {
+		t.Fatal("b switches back")
+	}
+}
+
+func TestPrettyLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"mcp__seraph_team__merge_agent wc-count": "merging wc-count",
+		"mcp__seraph_team__wait_agents":          "waiting for",
+		"mcp__penpot__execute_code return 1":     "penpot · execute_code return 1",
+		"Bash go test ./...":                     "Bash go test ./...",
+	} {
+		if got := prettyLine(in); got != want {
+			t.Errorf("prettyLine(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

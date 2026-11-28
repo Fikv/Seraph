@@ -32,6 +32,16 @@ seraph ls                    # list sessions
 seraph rm <id>               # remove worktree + record (branch kept)
 ```
 
+### Command view
+
+The home screen is **Command**. On the left are the **conductors**, meaning orchestrators
+and missions, with whatever needs you first (a permission request, a mission gate, a
+failure), then what is working, then the rest. Below them are **solo workers**. On the right
+is the selected conductor: its live team tree (who works, who is merged), where its work
+lands, its cost and its last answer. `i` replies to it without leaving the screen, `⏎`
+opens it, `T` shows the full tree. `b` switches to the classic board with lanes (in flight
+/ needs you / ascended); the choice is remembered.
+
 ### Board keys
 
 | key | action |
@@ -48,6 +58,8 @@ seraph rm <id>               # remove worktree + record (branch kept)
 | `T` / `ctrl+l` | the orchestrator's team tree |
 | `M` | missions: a team of agents per goal |
 | `w` | release the selected worker: validate, merge, push |
+| `b` | switch between the Command view and the board |
+| `i` | reply to the selected conductor or worker (Command view) |
 | `m` | menu: keycap tiles for every action |
 | `s` | back to the start screen |
 | `c` | MCP servers: browse, install, test, configure |
