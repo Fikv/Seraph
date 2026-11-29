@@ -97,7 +97,11 @@ func (m *Manager) teamSystem(s store.Session) (string, []string, bool) {
 		if !s.Worktree {
 			landing = fmt.Sprintf(orchestratorCheckout, s.Branch, s.Dir)
 		}
-		return fmt.Sprintf(orchestratorPrompt, branchOr(s.Branch), dir) + "\n" + landing, dirs, claude
+		sys := fmt.Sprintf(orchestratorPrompt, branchOr(s.Branch), dir) + "\n" + landing
+		if !claude {
+			sys += "\n" + fmt.Sprintf(noTeamTools, s.Agent, dir)
+		}
+		return sys, dirs, claude
 	}
 	parent := "the orchestrator"
 	if p, ok := m.Get(s.ParentID); ok {
@@ -129,7 +133,7 @@ func (m *Manager) StartTeamLoop() {
 		t := time.NewTicker(300 * time.Millisecond)
 		defer t.Stop()
 		for {
-			m.TeamOnce()
+			Safely("team loop", m.TeamOnce)
 			select {
 			case <-m.done:
 				return
@@ -337,7 +341,7 @@ func (m *Manager) maybeWake(parentID string) {
 		if x.ParentID != parentID {
 			continue
 		}
-		if x.Status == store.StatusWorking || x.Status == store.StatusQueued || m.Active(x.ID) {
+		if x.Status == store.StatusWorking || x.Status == store.StatusQueued || x.Paused() || m.Active(x.ID) {
 			return
 		}
 		if !m.st.Reported(x.ID) {

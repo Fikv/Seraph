@@ -46,6 +46,8 @@ Usage:
   seraph db                      show the SQLite database
   seraph doctor                  check that agents are installed
   seraph models [filter]         models per agent with provider + usage limits
+  seraph fallback [cmd]          on a usage limit: on, off, set cursor:<model>, journal on|off, resume on|off, clear
+  seraph skill install|show      the seraph-handoff skill for Claude Code and Cursor
   seraph logo [cols] [rows]      print the angel emblem
   seraph logo style [line|orbit] choose the board/splash logo
 
@@ -135,6 +137,10 @@ func run(args []string) error {
 			return cmdDoctor()
 		case "models":
 			return cmdModels(args[1:])
+		case "skill", "skills":
+			return cmdSkill(args[1:])
+		case "fallback":
+			return cmdFallback(args[1:])
 		case "logo":
 			return cmdLogo(args[1:])
 		case "version", "--version", "-v":

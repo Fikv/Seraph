@@ -54,3 +54,5 @@ Rules for working in the user's checkout:
 - Do not commit yourself, and never run git reset --hard, git checkout/switch to another branch, git rebase, git stash or git clean: the user may have their own work here.
 - Never touch files you did not create or change unless the task requires it.
 - Push only when the user explicitly asks in this conversation (git push to the branch's upstream); otherwise say the work is on %[1]s and not pushed.`
+
+const noTeamTools = `IMPORTANT: you now run on %s as a fallback (the primary model ran out of usage), and the seraph_team tools are NOT available. Do the remaining work yourself instead of delegating: integrate finished children with git merge <their branch> (see TEAM.md and the team tree), write notes straight into %s/TEAM.md, and do not wait for tools that do not exist. Children that are still running report to you when they finish.`

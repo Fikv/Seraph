@@ -38,6 +38,7 @@ type Event struct {
 	Cost      float64   `json:"cost,omitempty"`
 	IsError   bool      `json:"is_error,omitempty"`
 	Delta     bool      `json:"delta,omitempty"`
+	Limited   bool      `json:"limited,omitempty"`
 	Limits    []Limit   `json:"limits,omitempty"`
 	Time      time.Time `json:"t"`
 }
@@ -180,6 +181,7 @@ func Run(ctx context.Context, d Driver, spec Spec, emit func(Event)) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", d.Name(), err)
 	}
+	afterStart(cmd)
 
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
