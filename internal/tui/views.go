@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime/debug"
 	"seraph/internal/workspace"
 	"strings"
 	"time"
@@ -16,7 +17,21 @@ import (
 	t "seraph/internal/theme"
 )
 
-func (m *Model) View() string {
+func (m *Model) View() (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			store.CrashLog(fmt.Sprintf("tui view (screen %d)", m.scr), fmt.Sprint(r), string(debug.Stack()))
+			m.scr = scrBoard
+			out = m.lastView
+			if out == "" {
+				out = "seraph hit an internal error drawing this screen (details in " + store.LogPath() + "); press esc"
+			}
+		}
+	}()
+	return m.render()
+}
+
+func (m *Model) render() string {
 	if m.w == 0 || m.h == 0 {
 		return ""
 	}
@@ -55,6 +70,8 @@ func (m *Model) screen() string {
 		return m.overlay(m.confirmView())
 	case scrMenu:
 		return m.overlay(m.menuView())
+	case scrResilience:
+		return m.overlay(m.resilienceView())
 	case scrMCP:
 		return m.mcpView()
 	case scrProjects:
@@ -105,6 +122,9 @@ func (m *Model) header() string {
 	right := m.modelLabel() + sDim.Render(" · ") + approvalLabel(string(m.opt.Approval)) + sDim.Render("   ") + counts
 	if lipgloss.Width(right) > m.w/2 {
 		right = counts
+	}
+	if b := m.stats.limitBadge; b != "" && lipgloss.Width(right)+lipgloss.Width(b)+2 <= m.w/2 {
+		right = m.mark("key:F", b) + "  " + right
 	}
 	if room := m.w - lipgloss.Width(right) - 2; lipgloss.Width(left) > room {
 		left = ansi.Truncate(left, max(room, 0), "…")
@@ -323,6 +343,9 @@ func (m *Model) detailView() string {
 	if s.Cost > 0 {
 		where += sDim.Render("  ·  ") + sGold.Render(fmt.Sprintf("$%.3f", s.Cost))
 	}
+	if fl := m.fallbackLine(s.Agent, s.Model, s.PrimaryAgent, s.PrimaryModel, s.Handoffs, s.ResumeAt); fl != "" {
+		where = fl + sDim.Render("  ·  ") + where
+	}
 	if tl := m.teamLine(s); tl != "" {
 		where = tl + sDim.Render("  ·  ") + where
 	}
@@ -332,6 +355,9 @@ func (m *Model) detailView() string {
 	info3 := m.flashLine()
 	if info3 == "" && s.Error != "" && s.Status != store.StatusWorking {
 		info3 = sRose.Render("✗ " + trunc(s.Error, m.w-3))
+		if s.Paused() {
+			info3 = sLavender.Render("⏸ " + trunc(s.Error, m.w-3))
+		}
 	}
 	if info3 == "" && s.TeamID == "" && s.Role == "" && s.Turns >= 5 {
 		info3 = sFaint.Render(trunc("long conversation with one worker? N starts an orchestrator that delegates to a team, keeps TEAM.md and lands on your branch", m.w))

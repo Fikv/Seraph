@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ You run in an isolated git worktree on branch %s; other workers handle other tas
 Complete the task fully and stay within its scope. Run the project's relevant checks when you can.
 Do not run git add, git commit or git push: Seraph commits your changes on this branch when you finish.
 If the task asks you to push, merge or publish, do everything else and say so: Seraph's release step (an independent validator, then merge into the user's branch and push) does that part after you.
+Memory is limited and shared with other agents: never leave dev servers or watchers (ng serve, npm run dev, vite, webpack --watch, docker compose up) running when you finish a step; stop what you started. Avoid running several heavy builds at once.
 End with a short summary of what changed.`
 
 const plannerPrompt = `You are the Seraph orchestrator. Split the goal below into 1-5 independent tasks that separate coding agents can do in parallel, each in its own git worktree branched from the current HEAD.
@@ -63,6 +65,10 @@ type SpawnOpts struct {
 	ParentID  string
 	TeamID    string
 	AgentName string
+
+	primaryAgent string
+	primaryModel string
+	limitNote    string
 }
 
 const (
@@ -180,6 +186,7 @@ func (m *Manager) heartbeatLoop() {
 			return
 		case <-t.C:
 		}
+		Safely("resume", m.resumeDue)
 		m.mu.Lock()
 		ids := make([]string, 0, len(m.cancels))
 		for id := range m.cancels {
@@ -304,27 +311,33 @@ func (m *Manager) Spawn(o SpawnOpts) (string, error) {
 	if o.Approval == "" {
 		o.Approval = agent.ApprovalSafe
 	}
+	if err := lowMemory(); err != nil {
+		return "", err
+	}
+	m.spawnTarget(&o)
 	now := time.Now()
 	s := store.Session{
-		ID:        firstNonEmpty(o.ID, store.NewID()),
-		Title:     o.Title,
-		Task:      o.Task,
-		Agent:     o.Agent,
-		Model:     o.Model,
-		Approval:  string(o.Approval),
-		Repo:      o.Repo,
-		Dir:       o.Dir,
-		ProjectID: o.ProjectID,
-		TodoID:    o.TodoID,
-		MissionID: o.MissionID,
-		NodeID:    o.NodeID,
-		Role:      o.Role,
-		ParentID:  o.ParentID,
-		TeamID:    o.TeamID,
-		AgentName: o.AgentName,
-		Status:    store.StatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:           firstNonEmpty(o.ID, store.NewID()),
+		Title:        o.Title,
+		Task:         o.Task,
+		Agent:        o.Agent,
+		Model:        o.Model,
+		Approval:     string(o.Approval),
+		Repo:         o.Repo,
+		Dir:          o.Dir,
+		ProjectID:    o.ProjectID,
+		TodoID:       o.TodoID,
+		MissionID:    o.MissionID,
+		NodeID:       o.NodeID,
+		Role:         o.Role,
+		ParentID:     o.ParentID,
+		TeamID:       o.TeamID,
+		AgentName:    o.AgentName,
+		PrimaryAgent: o.primaryAgent,
+		PrimaryModel: o.primaryModel,
+		Status:       store.StatusQueued,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	if s.Title == "" {
 		s.Title = titleFrom(o.Task)
@@ -356,6 +369,9 @@ func (m *Manager) Spawn(o SpawnOpts) (string, error) {
 	m.logs[s.ID] = []agent.Event{}
 	m.localLog[s.ID] = true
 	m.mu.Unlock()
+	if o.limitNote != "" {
+		m.record(s.ID, agent.Event{Kind: agent.KindSystem, Text: o.limitNote, Time: time.Now()})
+	}
 
 	m.start(s.ID, o.Task, "", false)
 	return s.ID, nil
@@ -505,6 +521,7 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 	prevStatus, prevErr := s.Status, s.Error
 	s.Status = store.StatusWorking
 	s.Error = ""
+	s.ResumeAt = time.Time{}
 	s.Turns++
 	s.UpdatedAt = time.Now()
 	s.OwnerPID = m.pid
@@ -552,6 +569,9 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		spec.AddDirs = append(spec.AddDirs, dirs...)
 		spec.SystemPrompt += "\n" + extra
 	}
+	if !ask {
+		m.withJournal(id, &spec)
+	}
 	if cfg, err := mcp.Load(m.st); err == nil {
 		spec.ApproveMCPs = cfg.AnyCursor()
 	}
@@ -577,13 +597,46 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		var resultErr bool
+		defer func() {
+			if r := recover(); r != nil {
+				store.CrashLog("worker "+id, fmt.Sprint(r), string(debug.Stack()))
+				m.mu.Lock()
+				delete(m.cancels, id)
+				if s := m.sessions[id]; s != nil {
+					s.Status, s.Error = store.StatusFailed, fmt.Sprintf("internal error in seraph (logged to %s): %v", store.LogPath(), r)
+					_ = m.st.Save(*s)
+				}
+				m.mu.Unlock()
+				m.publish(id, true)
+			}
+		}()
+		var resultErr, limitHit bool
+		limitText := ""
 		err := agent.Run(ctx, d, spec, func(ev agent.Event) {
 			if ev.Kind == agent.KindResult && ev.IsError {
 				resultErr = true
 			}
+			if ev.Limited {
+				limitHit, limitText = true, ev.Text
+			}
+			if ev.Kind == agent.KindLimits {
+				for _, l := range ev.Limits {
+					if l.Status == "rejected" {
+						limitHit = true
+					}
+				}
+			}
 			m.record(id, ev)
 		})
+		failed := (err != nil && !errors.Is(err, context.Canceled)) || resultErr
+		if err != nil && !errors.Is(err, context.Canceled) && agent.IsLimitText(err.Error()) {
+			limitHit = true
+			limitText = firstNonEmpty(limitText, err.Error())
+		}
+		limited := failed && limitHit && !ask
+		if limited && limitText == "" {
+			limitText = "usage limit reached"
+		}
 		writes := snapshot.Worktree || (snapshot.MissionID != "" && snapshot.Branch != "" && spec.Approval != agent.ApprovalReadOnly)
 		if err == nil && !resultErr && writes && !ask {
 			m.commit(id, snapshot, prompt)
@@ -632,6 +685,10 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 		_ = m.st.ExpirePermissions(id)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			m.record(id, agent.Event{Kind: agent.KindError, Text: err.Error(), Time: time.Now()})
+		}
+		if limited && m.afterLimit(snapshot, limitText) {
+			m.publish(id, true)
+			return
 		}
 		if snapshot.TodoID != "" && !ask {
 			m.todoSessionEnded(snapshot.TodoID, id, snapshot.Status, snapshot.Error)

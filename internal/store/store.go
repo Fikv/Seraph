@@ -55,10 +55,25 @@ type Session struct {
 	ParentID       string    `json:"parent_id,omitempty"`
 	TeamID         string    `json:"team_id,omitempty"`
 	AgentName      string    `json:"agent_name,omitempty"`
+	PrimaryAgent   string    `json:"primary_agent,omitempty"`
+	PrimaryModel   string    `json:"primary_model,omitempty"`
+	Handoffs       int       `json:"handoffs,omitempty"`
+	ResumeAt       time.Time `json:"resume_at,omitempty"`
 	OwnerPID       int       `json:"-"`
 	HeartbeatAt    time.Time `json:"-"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func (s Session) Paused() bool { return !s.ResumeAt.IsZero() }
+
+func (s *Store) ClaimResume(id string, at time.Time) bool {
+	res, err := s.db.Exec(`UPDATE sessions SET resume_at = 0 WHERE id = ? AND resume_at = ?`, id, ms(at))
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
 }
 
 func Home() string {
@@ -267,6 +282,10 @@ var migrations = []string{
 		delivered_at INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX team_messages_to ON team_messages(to_session, delivered_at);`,
+	`ALTER TABLE sessions ADD COLUMN primary_agent TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN primary_model TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN handoffs INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE sessions ADD COLUMN resume_at INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func Open() (*Store, error) {
@@ -344,11 +363,11 @@ func b2i(b bool) int {
 
 const sessionCols = `id, title, task, agent, model, approval, repo, dir, branch, base, worktree, status,
 	agent_session_id, cost, turns, last_line, error, owner_pid, heartbeat_at, created_at, updated_at, project_id, todo_id,
-	mission_id, node_id, role, parent_id, team_id, agent_name`
+	mission_id, node_id, role, parent_id, team_id, agent_name, primary_agent, primary_model, handoffs, resume_at`
 
 func (s *Store) Save(sess Session) error {
 	_, err := s.db.Exec(`INSERT INTO sessions (`+sessionCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			title=excluded.title, task=excluded.task, agent=excluded.agent, model=excluded.model,
 			approval=excluded.approval, repo=excluded.repo, dir=excluded.dir, branch=excluded.branch,
@@ -358,11 +377,13 @@ func (s *Store) Save(sess Session) error {
 			heartbeat_at=excluded.heartbeat_at, updated_at=excluded.updated_at,
 			project_id=excluded.project_id, todo_id=excluded.todo_id,
 			mission_id=excluded.mission_id, node_id=excluded.node_id, role=excluded.role,
-			parent_id=excluded.parent_id, team_id=excluded.team_id, agent_name=excluded.agent_name`,
+			parent_id=excluded.parent_id, team_id=excluded.team_id, agent_name=excluded.agent_name,
+			primary_agent=excluded.primary_agent, primary_model=excluded.primary_model, handoffs=excluded.handoffs, resume_at=excluded.resume_at`,
 		sess.ID, sess.Title, sess.Task, sess.Agent, sess.Model, sess.Approval, sess.Repo, sess.Dir,
 		sess.Branch, sess.Base, b2i(sess.Worktree), string(sess.Status), sess.AgentSessionID, sess.Cost,
 		sess.Turns, sess.LastLine, sess.Error, sess.OwnerPID, ms(sess.HeartbeatAt), ms(sess.CreatedAt), ms(sess.UpdatedAt),
-		sess.ProjectID, sess.TodoID, sess.MissionID, sess.NodeID, sess.Role, sess.ParentID, sess.TeamID, sess.AgentName)
+		sess.ProjectID, sess.TodoID, sess.MissionID, sess.NodeID, sess.Role, sess.ParentID, sess.TeamID, sess.AgentName,
+		sess.PrimaryAgent, sess.PrimaryModel, sess.Handoffs, ms(sess.ResumeAt))
 	return err
 }
 
@@ -372,11 +393,13 @@ func scanSession(r scanner) (Session, error) {
 	var sess Session
 	var status string
 	var worktree int
-	var hb, created, updated int64
+	var hb, created, updated, resume int64
 	err := r.Scan(&sess.ID, &sess.Title, &sess.Task, &sess.Agent, &sess.Model, &sess.Approval, &sess.Repo,
 		&sess.Dir, &sess.Branch, &sess.Base, &worktree, &status, &sess.AgentSessionID, &sess.Cost, &sess.Turns,
 		&sess.LastLine, &sess.Error, &sess.OwnerPID, &hb, &created, &updated, &sess.ProjectID, &sess.TodoID,
-		&sess.MissionID, &sess.NodeID, &sess.Role, &sess.ParentID, &sess.TeamID, &sess.AgentName)
+		&sess.MissionID, &sess.NodeID, &sess.Role, &sess.ParentID, &sess.TeamID, &sess.AgentName,
+		&sess.PrimaryAgent, &sess.PrimaryModel, &sess.Handoffs, &resume)
+	sess.ResumeAt = fromMS(resume)
 	sess.Status = Status(status)
 	sess.Worktree = worktree != 0
 	sess.HeartbeatAt, sess.CreatedAt, sess.UpdatedAt = fromMS(hb), fromMS(created), fromMS(updated)

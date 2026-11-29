@@ -104,7 +104,7 @@ func (Cursor) Parse(line []byte) []Event {
 			return []Event{ev}
 		}
 	case "result":
-		return []Event{{Kind: KindResult, Text: l.Result, IsError: l.IsError, SessionID: l.SessionID}}
+		return []Event{{Kind: KindResult, Text: l.Result, IsError: l.IsError, SessionID: l.SessionID, Limited: l.IsError && IsLimitText(l.Result)}}
 	}
 	return nil
 }

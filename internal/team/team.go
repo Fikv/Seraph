@@ -275,7 +275,7 @@ func (s Server) message(me store.Session, to, text string) (string, error) {
 }
 
 func active(x store.Session) bool {
-	return x.Status == store.StatusWorking || x.Status == store.StatusQueued
+	return x.Status == store.StatusWorking || x.Status == store.StatusQueued || x.Paused()
 }
 
 func (s Server) wait(me store.Session, names []string, timeout float64) (string, error) {

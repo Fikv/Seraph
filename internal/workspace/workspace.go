@@ -117,3 +117,29 @@ func DiffText(dir, rangeSpec string, limit int) string {
 	}
 	return out
 }
+
+func State(dir, base string) string {
+	var b strings.Builder
+	if br := CurrentBranch(dir); br != "" {
+		fmt.Fprintf(&b, "branch: %s\n", br)
+	}
+	if base != "" {
+		if log, err := git(dir, "log", "--oneline", "--no-decorate", "-n", "30", base+"..HEAD"); err == nil && log != "" {
+			fmt.Fprintf(&b, "\ncommits since %s:\n%s\n", base, log)
+		}
+	}
+	if st, err := git(dir, "status", "--short"); err == nil {
+		if st == "" {
+			st = "(clean)"
+		}
+		lines := strings.Split(st, "\n")
+		if len(lines) > 60 {
+			lines = append(lines[:60], fmt.Sprintf("… %d more", len(lines)-60))
+		}
+		fmt.Fprintf(&b, "\nuncommitted (git status --short):\n%s\n", strings.Join(lines, "\n"))
+	}
+	if stat, err := git(dir, "diff", "--stat", "HEAD"); err == nil && stat != "" {
+		fmt.Fprintf(&b, "\nuncommitted diff --stat:\n%s\n", stat)
+	}
+	return strings.TrimSpace(b.String())
+}
