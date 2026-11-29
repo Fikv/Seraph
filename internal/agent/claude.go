@@ -122,7 +122,7 @@ func (Claude) Parse(line []byte) []Event {
 		}
 		return out
 	case "result":
-		return []Event{{Kind: KindResult, Text: l.Result, IsError: l.IsError, Cost: l.TotalCost, SessionID: l.SessionID}}
+		return []Event{{Kind: KindResult, Text: l.Result, IsError: l.IsError, Cost: l.TotalCost, SessionID: l.SessionID, Limited: l.IsError && IsLimitText(l.Result)}}
 	case "rate_limit_event":
 		var limits []Limit
 		for w, v := range l.RateLimit.UnifiedWindows {
@@ -130,6 +130,9 @@ func (Claude) Parse(line []byte) []Event {
 		}
 		if len(limits) == 0 && l.RateLimit.RateLimitType != "" && l.RateLimit.Utilization != nil {
 			limits = append(limits, Limit{Window: l.RateLimit.RateLimitType, Utilization: *l.RateLimit.Utilization, ResetsAt: unixTime(l.RateLimit.ResetsAt), Status: l.RateLimit.Status})
+		}
+		if len(limits) == 0 && l.RateLimit.Status == "rejected" {
+			limits = append(limits, Limit{Window: firstNonEmpty(l.RateLimit.RateLimitType, "five_hour"), Utilization: 1, ResetsAt: unixTime(l.RateLimit.ResetsAt), Status: "rejected"})
 		}
 		if len(limits) == 0 {
 			return nil

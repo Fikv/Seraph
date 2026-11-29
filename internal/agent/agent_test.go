@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClaudeParse(t *testing.T) {
@@ -144,5 +147,71 @@ func TestTeamMCPConfig(t *testing.T) {
 	both := strings.Join(Claude{}.Args(Spec{Prompt: "p", Approval: ApprovalConfirm, Permit: []string{"/s", "permit", "x"}, Team: []string{"/s", "team", "x"}}), " ")
 	if strings.Count(both, "--mcp-config") != 1 || !strings.Contains(both, "seraph_permit") || !strings.Contains(both, "seraph_team") {
 		t.Fatalf("permit and team servers share one --mcp-config: %s", both)
+	}
+}
+
+func TestLimitDetection(t *testing.T) {
+	for _, s := range []string{
+		"You've hit your 5-hour limit · resets 6:10am (Europe/Warsaw)",
+		"Claude AI usage limit reached|1795918950",
+		"You're out of usage credits. Switch to another model",
+		"API Error: 429 Too Many Requests",
+		"You've hit your usage limit for this billing cycle",
+		"RESOURCE_EXHAUSTED: quota exceeded",
+	} {
+		if !IsLimitText(s) {
+			t.Errorf("not detected: %q", s)
+		}
+	}
+	for _, s := range []string{"", "build failed: exit status 1", "the timeout limit for the server was fine"} {
+		if IsLimitText(s) {
+			t.Errorf("false positive: %q", s)
+		}
+	}
+	warsaw, _ := time.LoadLocation("Europe/Warsaw")
+	now := time.Date(2026, 11, 29, 2, 22, 0, 0, warsaw)
+	got := ResetFromText("You've hit your 5-hour limit · resets 6:10am (Europe/Warsaw)", now)
+	if !got.Equal(time.Date(2026, 11, 29, 6, 10, 0, 0, warsaw)) {
+		t.Fatalf("reset = %v", got)
+	}
+	if got := ResetFromText("resets 1am", now); !got.Equal(time.Date(2026, 11, 30, 1, 0, 0, 0, warsaw)) {
+		t.Fatalf("reset next day = %v", got)
+	}
+	if got := ResetFromText("try again in 15 minutes", now); !got.Equal(now.Add(15 * time.Minute)) {
+		t.Fatalf("retry in = %v", got)
+	}
+	evs := Claude{}.Parse([]byte(`{"type":"result","is_error":true,"result":"You've hit your 5-hour limit · resets 6:10am"}`))
+	if len(evs) != 1 || !evs[0].Limited {
+		t.Fatalf("result not flagged: %+v", evs)
+	}
+	evs = Claude{}.Parse([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":1795918950}}`))
+	if len(evs) != 1 || evs[0].Limits[0].Status != "rejected" || evs[0].Limits[0].Window != "seven_day" {
+		t.Fatalf("rejected window: %+v", evs)
+	}
+}
+
+type oomDriver struct{}
+
+func (oomDriver) Name() string   { return "oom" }
+func (oomDriver) Binary() string { return "sh" }
+func (oomDriver) Args(Spec) []string {
+	return []string{"-c", `sleep 0.3; echo "{\"adj\":$(cat /proc/self/oom_score_adj),\"sid\":$(cut -d' ' -f6 /proc/self/stat),\"pid\":$$}"`}
+}
+func (oomDriver) Parse(line []byte) []Event { return []Event{{Kind: KindText, Text: string(line)}} }
+
+func TestAgentProcessIsolated(t *testing.T) {
+	if _, _, ok := MemAvailableMB(); !ok {
+		t.Skip("no /proc")
+	}
+	var got string
+	if err := Run(context.Background(), oomDriver{}, Spec{Dir: t.TempDir()}, func(ev Event) { got = ev.Text }); err != nil {
+		t.Fatal(err)
+	}
+	var v struct{ Adj, Sid, Pid int }
+	if err := json.Unmarshal([]byte(got), &v); err != nil {
+		t.Fatalf("%q: %v", got, err)
+	}
+	if v.Adj != OOMScore || v.Sid != v.Pid {
+		t.Fatalf("agent must be its own session leader with a high OOM score: %+v", v)
 	}
 }

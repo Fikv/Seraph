@@ -221,7 +221,7 @@ func (m *Manager) StartScheduler(d Defaults) {
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {
-			m.ScheduleOnce()
+			Safely("scheduler", func() { m.ScheduleOnce() })
 			select {
 			case <-m.done:
 				return

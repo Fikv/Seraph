@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"seraph/internal/agent"
+	"seraph/internal/orch"
 	"seraph/internal/store"
 )
 
@@ -23,11 +24,23 @@ type viewStats struct {
 	permissions     []store.Permission
 	waitingFor      map[string]string
 	teams           map[string]string
+	limitBadge      string
 }
 
 func (m *Model) refreshStats() {
 	s := viewStats{at: time.Now(), permissions: m.stats.permissions, waitingFor: m.stats.waitingFor}
 	s.limits, s.hasLimits = m.mgr.Limits("claude")
+	s.limitBadge = m.limitBadge()
+	if avail, total, ok := agent.MemAvailableMB(); ok && avail < max(1200, total/6) {
+		badge := sGold.Render(fmt.Sprintf("⚠ RAM %d MB free", avail))
+		if avail < orch.MinFreeMB {
+			badge = sRose.Render(fmt.Sprintf("⚠ RAM %d MB free · new agents wait", avail))
+		}
+		if s.limitBadge != "" {
+			badge = s.limitBadge + "  " + badge
+		}
+		s.limitBadge = badge
+	}
 	if all, err := m.mgr.Missions(); err == nil {
 		s.missions = all
 		for _, ms := range all {

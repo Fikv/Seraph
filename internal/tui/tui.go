@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -43,6 +44,7 @@ const (
 	scrMissions
 	scrRelease
 	scrTeam
+	scrResilience
 )
 
 const continuePrompt = "Continue where you left off and finish the task."
@@ -108,6 +110,7 @@ type Model struct {
 
 	confirmID string
 	quitArmed bool
+	res       *resState
 
 	flash    string
 	flashErr bool
@@ -170,8 +173,18 @@ func Run(mgr *orch.Manager, opt Options) error {
 	zone.NewGlobal()
 	defer zone.Close()
 	mgr.StartScheduler(m.defaults())
-	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	store.LogLine("tui start")
+	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithFilter(interruptFilter)).Run()
+	store.LogLine("tui exit: err=%v workers=%d", err, mgr.LocalRunning())
 	return err
+}
+
+func interruptFilter(_ tea.Model, msg tea.Msg) tea.Msg {
+	if _, ok := msg.(tea.InterruptMsg); ok {
+		store.LogLine("SIGINT received: treated as ctrl+c")
+		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	}
+	return msg
 }
 
 func newModel(mgr *orch.Manager, opt Options) *Model {
@@ -307,7 +320,24 @@ func (m *Model) setFlash(msg string, isErr bool) {
 	m.flash, m.flashErr, m.flashAt = msg, isErr, time.Now()
 }
 
-func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
+	defer func() {
+		if r := recover(); r != nil {
+			store.CrashLog(fmt.Sprintf("tui update (%T)", msg), fmt.Sprint(r), string(debug.Stack()))
+			m.setFlash(fmt.Sprintf("seraph hit an internal error and kept running (details in %s)", store.LogPath()), true)
+			model, cmd = m, nil
+			switch msg.(type) {
+			case tickMsg:
+				cmd = tick(m.tickEvery())
+			case busMsg:
+				cmd = waitBus(m.opt.Updates)
+			}
+		}
+	}()
+	return m.update(msg)
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -386,9 +416,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.commandTypingKey(msg)
 		}
 		if msg.String() == "ctrl+c" {
+			if running := m.mgr.LocalRunning(); running > 0 && !m.quitArmed {
+				m.quitArmed = true
+				m.setFlash(fmt.Sprintf("%d worker(s) still running: press ctrl+c again to stop them and quit", running), true)
+				return m, nil
+			}
 			if m.planCancel != nil {
 				m.planCancel()
 			}
+			store.LogLine("quit: ctrl+c (%d workers running)", m.mgr.LocalRunning())
 			return m, tea.Quit
 		}
 		return m.handleKey(msg)
@@ -474,6 +510,8 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.reviewKey(key)
 	case scrMenu:
 		return m.menuKey(key)
+	case scrResilience:
+		return m.resilienceKey(k)
 	case scrMCP:
 		return m.mcpKey(k)
 	case scrProjects:
@@ -590,6 +628,8 @@ func (m *Model) boardKey(key string) (tea.Model, tea.Cmd) {
 		return m, m.openModelPicker(scrBoard, m.setDefaultModel)
 	case "M":
 		return m, m.openMissions("")
+	case "F":
+		m.openResilience(scrBoard)
 	case "N":
 		if m.spawnRepo() == "" {
 			m.setFlash("an orchestrator needs a git repository: run seraph inside one or add one to the project", true)

@@ -134,6 +134,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.teamClick(arg)
 	case "cmd":
 		return m.commandClick(arg)
+	case "res":
+		return m.resilienceClick(arg)
 	case "mission", "mnode", "role":
 		return m.missionClick(kind, arg)
 	case "mcptab", "mcp", "mcpres", "form", "formopt":
@@ -270,6 +272,7 @@ func (m *Model) menuItems() [][]menuItem {
 			{"v", "V", "diff", hasSel},
 			{"t", "T", "todo board", m.project != nil},
 			{"M", "M", "missions", true},
+			{"F", "F", "limits & fallback", true},
 			{"N", "N", "orchestrator", m.spawnRepo() != ""},
 			{"w", "W", "release", hasSel},
 			{"c", "C", "MCP servers", true},

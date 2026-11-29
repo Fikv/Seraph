@@ -159,10 +159,25 @@ func TestLayoutFitsTerminal(t *testing.T) {
 		"review":          func(m *Model) { m.scr = scrPlanReview },
 		"confirm":         func(m *Model) { m.scr = scrConfirm },
 		"menu":            func(m *Model) { m.scr = scrMenu },
-		"mcp-installed":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
-		"mcp-browse":      func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
-		"mcp-external":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 3 },
-		"mcp-ext-local":   func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 5 },
+		"resilience":      func(m *Model) { m.openResilience(scrBoard) },
+		"resilience-skill": func(m *Model) {
+			m.openResilience(scrBoard)
+			m.res.sel = 4
+			_ = m.mgr.Store().SetSetting("limited:claude", `{"agent":"claude","until":"`+time.Now().Add(3*time.Hour).Format(time.RFC3339)+`","reason":"hit your limit"}`)
+			m.refreshStats()
+		},
+		"detail-fallback": func(m *Model) {
+			s, _, _ := m.mgr.Store().Get("s00001")
+			s.PrimaryAgent, s.PrimaryModel, s.Handoffs = "claude", "claude-opus-5-5", 2
+			s.Status, s.ResumeAt, s.Error = store.StatusStopped, time.Now().Add(time.Hour), "usage limit on cursor · auto · resumes by itself at 06:11"
+			_ = m.mgr.Store().Save(s)
+			m.mgr.Refresh()
+			m.openDetail("s00001")
+		},
+		"mcp-installed": func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0 },
+		"mcp-browse":    func(m *Model) { m.scr = scrMCP; m.mcp.tab = 1; m.mcp.resSel = 7 },
+		"mcp-external":  func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 3 },
+		"mcp-ext-local": func(m *Model) { m.scr = scrMCP; m.mcp.tab = 0; m.mcp.sel = 5 },
 		"mcp-form": func(m *Model) {
 			m.scr = scrMCP
 			m.mcp.tab = 1
@@ -262,8 +277,8 @@ func TestLayoutFitsTerminal(t *testing.T) {
 			m.todoForm.agent, m.todoForm.model = "cursor", "grok-4.7-high"
 		},
 	}
-	if len(screens) != 53 {
-		t.Fatalf("expected 53 screens under test, got %d", len(screens))
+	if len(screens) != 56 {
+		t.Fatalf("expected 56 screens under test, got %d", len(screens))
 	}
 	for _, sz := range sizes {
 		for name, set := range screens {
@@ -1034,5 +1049,56 @@ func TestPrettyLine(t *testing.T) {
 		if got := prettyLine(in); got != want {
 			t.Errorf("prettyLine(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestResilienceScreen(t *testing.T) {
+	m := testModel(t)
+	m.w, m.h = 120, 40
+	m.scr = scrBoard
+	m.handleKey(keyMsg("F"))
+	if m.scr != scrResilience {
+		t.Fatalf("F opens %v", m.scr)
+	}
+	before := m.mgr.Resilience()
+	m.handleKey(keyMsg("enter"))
+	if m.mgr.Resilience().Fallback == before.Fallback {
+		t.Fatal("enter on the first row must toggle the fallback")
+	}
+	m.handleKey(keyMsg("down"))
+	m.handleKey(keyMsg("enter"))
+	if m.scr != scrModels {
+		t.Fatalf("fallback model row opens the picker, got %v", m.scr)
+	}
+	for i, idx := range m.picker.view {
+		if md := m.catalog()[idx]; md.ID == "claude-sonnet-5-5" {
+			m.picker.sel = i
+		}
+	}
+	m.handleKey(keyMsg("enter"))
+	if r := m.mgr.Resilience(); m.scr != scrResilience || r.Agent != "claude" || r.Model != "claude-sonnet-5-5" {
+		t.Fatalf("picked fallback %+v on %v", r, m.scr)
+	}
+	m.handleKey(keyMsg("esc"))
+	if m.scr != scrBoard {
+		t.Fatalf("esc returns to the board, got %v", m.scr)
+	}
+	if got := interruptFilter(m, tea.InterruptMsg{}); fmt.Sprint(got) != "ctrl+c" {
+		t.Fatalf("SIGINT must become ctrl+c, got %v", got)
+	}
+}
+
+func TestPanicKeepsRunning(t *testing.T) {
+	m := testModel(t)
+	m.w, m.h = 100, 30
+	m.scr = screen(999)
+	m.mgr = nil
+	out := m.View()
+	if !strings.Contains(out, "internal error") && out == "" {
+		t.Fatal("a panicking view must still return something")
+	}
+	_, cmd := m.Update(tickMsg(time.Now()))
+	if cmd == nil {
+		t.Fatal("a panic during a tick must keep the tick loop alive")
 	}
 }
