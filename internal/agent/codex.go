@@ -17,56 +17,29 @@ func (Codex) Args(s Spec) []string {
 	if s.SystemPrompt != "" {
 		prompt = s.SystemPrompt + "\n\n---\n\n" + prompt
 	}
-	var args []string
-	if s.ResumeID != "" {
-		args = []string{"exec", "resume", "--json", "--skip-git-repo-check", "--trust"}
-	} else {
-		args = []string{"exec", "--json", "--skip-git-repo-check", "--trust"}
-		if s.Dir != "" {
-			args = append(args, "--cd", s.Dir)
-		}
+	args := []string{"exec", "--json", "--skip-git-repo-check", "--trust"}
+	if s.Dir != "" {
+		args = append(args, "--cd", s.Dir)
 	}
 	if s.Model != "" {
 		args = append(args, "--model", s.Model)
 	}
 	for _, d := range s.AddDirs {
-		if s.ResumeID == "" {
-			args = append(args, "--add-dir", d)
-		}
-	}
-	if s.ResumeID != "" && len(s.AddDirs) > 0 {
-		args = append(args, "-c", "sandbox_workspace_write.writable_roots="+tomlStringList(append([]string{s.Dir}, s.AddDirs...)))
+		args = append(args, "--add-dir", d)
 	}
 	switch s.Approval {
 	case ApprovalYolo:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-	case ApprovalReadOnly, ApprovalAsk, ApprovalCheck:
-		if s.ResumeID == "" {
-			args = append(args, "--sandbox", "read-only")
-		}
+	case ApprovalReadOnly, ApprovalAsk:
+		args = append(args, "--sandbox", "read-only")
 	default:
-		if s.ResumeID == "" {
-			args = append(args, "--sandbox", "workspace-write")
-		}
+		args = append(args, "--sandbox", "workspace-write")
 	}
 	args = append(args, codexMCP(s)...)
 	if s.ResumeID != "" {
-		return append(args, s.ResumeID, prompt)
+		return append(args, "resume", s.ResumeID, prompt)
 	}
 	return append(args, prompt)
-}
-
-func tomlStringList(xs []string) string {
-	var parts []string
-	seen := map[string]bool{}
-	for _, x := range xs {
-		if x == "" || seen[x] {
-			continue
-		}
-		seen[x] = true
-		parts = append(parts, strconv.Quote(x))
-	}
-	return "[" + strings.Join(parts, ",") + "]"
 }
 
 func codexMCP(s Spec) []string {

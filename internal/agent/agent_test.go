@@ -111,8 +111,20 @@ func TestArgsEndWithPrompt(t *testing.T) {
 		t.Errorf("codex: prompt must be last, got %v", args)
 	}
 	resume := Codex{}.Args(Spec{Prompt: "again", ResumeID: "t1", Approval: ApprovalSafe, Model: "gpt-6.3-astra"})
-	if resume[0] != "exec" || resume[1] != "resume" || resume[len(resume)-2] != "t1" || resume[len(resume)-1] != "again" {
+	joinedResume := strings.Join(resume, " ")
+	if resume[0] != "exec" || !strings.Contains(joinedResume, " resume t1 again") || resume[len(resume)-2] != "t1" || resume[len(resume)-1] != "again" {
 		t.Errorf("codex resume args = %v", resume)
+	}
+	if !strings.Contains(joinedResume, "--sandbox workspace-write") || strings.Contains(joinedResume, "resume --sandbox") {
+		t.Errorf("codex resume must set sandbox on exec before resume, got %v", resume)
+	}
+	ask := strings.Join(Codex{}.Args(Spec{Prompt: "why", ResumeID: "t1", Approval: ApprovalAsk, Dir: "/repo"}), " ")
+	if !strings.Contains(ask, "--sandbox read-only") || !strings.Contains(ask, " resume t1 why") {
+		t.Errorf("codex ask resume must stay read-only, got %s", ask)
+	}
+	check := strings.Join(Codex{}.Args(Spec{Prompt: "check", Approval: ApprovalCheck}), " ")
+	if !strings.Contains(check, "--sandbox workspace-write") {
+		t.Errorf("codex check must allow test commands, got %s", check)
 	}
 }
 

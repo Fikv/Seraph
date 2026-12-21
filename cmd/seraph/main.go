@@ -363,15 +363,15 @@ func cmdRemove(args []string) error {
 }
 
 func cmdDoctor() error {
-	ok := true
+	found := 0
 	for _, name := range agent.Names() {
 		d, _ := agent.Get(name)
 		path, err := agent.Locate(d)
 		if err != nil {
-			ok = false
 			fmt.Printf("%s %-7s %s\n", t.FG(t.Rose).Render("✗"), name, t.FG(t.Dim).Render(d.Binary()+" not found"))
 			continue
 		}
+		found++
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		out, _ := execOutput(ctx, path, "--version")
 		cancel()
@@ -382,8 +382,8 @@ func cmdDoctor() error {
 	} else {
 		fmt.Printf("%s repo    %s\n", t.FG(t.Lavender).Render("◇"), t.FG(t.Dim).Render("not in a git repo: workers will share the directory"))
 	}
-	if !ok {
-		return errors.New("some agents are missing")
+	if found == 0 {
+		return errors.New("no agents found")
 	}
 	return nil
 }

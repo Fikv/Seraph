@@ -3,7 +3,6 @@ package skill
 import (
 	_ "embed"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +57,12 @@ func Install() ([]string, error) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return done, err
 		}
-		if err := os.WriteFile(p, []byte(installedText()), 0o644); err != nil {
+		want := []byte(installedText())
+		if prev, err := os.ReadFile(p); err == nil && string(prev) == string(want) {
+			done = append(done, p)
+			continue
+		}
+		if err := os.WriteFile(p, want, 0o644); err != nil {
 			return done, err
 		}
 		done = append(done, p)
@@ -167,8 +171,10 @@ func writeConventions() error {
 			return err
 		}
 		body := "---\ndescription: Seraph conventions copied from Claude Code skills and rules\nalwaysApply: true\n---\n\n" + text
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			return err
+		if prev, err := os.ReadFile(p); err != nil || string(prev) != body {
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				return err
+			}
 		}
 	}
 	if st, err := os.Stat(filepath.Join(home, ".codex")); err == nil && st.IsDir() {
@@ -189,8 +195,11 @@ func writeConventions() error {
 			}
 			next += "\n" + block
 		}
-		if err := os.WriteFile(p, []byte(strings.TrimLeft(next, "\n")), 0o644); err != nil {
-			return err
+		want := strings.TrimLeft(next, "\n")
+		if string(prev) != want {
+			if err := os.WriteFile(p, []byte(want), 0o644); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -212,17 +221,13 @@ func copyDir(from, to string) error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
-		in, err := os.Open(path)
+		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		defer in.Close()
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode())
-		if err != nil {
-			return err
+		if prev, err := os.ReadFile(dst); err == nil && string(prev) == string(src) {
+			return nil
 		}
-		defer out.Close()
-		_, err = io.Copy(out, in)
-		return err
+		return os.WriteFile(dst, src, info.Mode())
 	})
 }

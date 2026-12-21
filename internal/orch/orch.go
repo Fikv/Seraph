@@ -429,6 +429,10 @@ func (m *Manager) SwitchModel(id, agentName, model string) error {
 		m.mu.Unlock()
 		return errors.New("the worker is running: switch its model when it stops")
 	}
+	if (s.Status == store.StatusWorking || s.Status == store.StatusQueued) && !stale(*s) {
+		m.mu.Unlock()
+		return errors.New("the worker is running in another seraph process; stop it first or wait")
+	}
 	if s.Agent == agentName && s.Model == model {
 		m.mu.Unlock()
 		return nil
@@ -444,9 +448,6 @@ func (m *Manager) SwitchModel(id, agentName, model string) error {
 	s.UpdatedAt = time.Now()
 	snapshot := *s
 	m.mu.Unlock()
-	if m.RunningElsewhere(id) {
-		return errors.New("the worker is running in another seraph process; stop it first or wait")
-	}
 	if err := m.st.Save(snapshot); err != nil {
 		return err
 	}

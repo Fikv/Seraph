@@ -333,9 +333,34 @@ func Check(ctx context.Context, s *Server) {
 	}
 }
 
-func codexConfigPath() string {
+func codexHome() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".codex", "config.toml")
+	return filepath.Join(home, ".codex")
+}
+
+func codexConfigPath() string {
+	return filepath.Join(codexHome(), "config.toml")
+}
+
+func codexBin() string {
+	if p, err := exec.LookPath("codex"); err == nil {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	for _, dir := range []string{
+		filepath.Join(codexHome(), "packages", "standalone", "current", "bin"),
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, "bin"),
+	} {
+		p := filepath.Join(dir, "codex")
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return "codex"
 }
 
 func codexSet(ctx context.Context, s Server) error {
@@ -355,7 +380,7 @@ func codexSet(ctx context.Context, s Server) error {
 	} else {
 		args = append(args, "--url", s.URL)
 	}
-	out, err := exec.CommandContext(ctx, "codex", args...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, codexBin(), args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("codex mcp add: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -369,7 +394,7 @@ func codexRemove(ctx context.Context, name string) error {
 	if _, ok := codexServers()[name]; !ok {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, "codex", "mcp", "remove", name).CombinedOutput()
+	out, err := exec.CommandContext(ctx, codexBin(), "mcp", "remove", name).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("codex mcp remove: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -382,8 +407,9 @@ func codexServers() map[string]json.RawMessage {
 		return nil
 	}
 	out := map[string]json.RawMessage{}
-	var name string
+	var name, section string
 	fields := map[string]string{}
+	headers := map[string]string{}
 	flush := func() {
 		if name == "" {
 			return
@@ -398,27 +424,58 @@ func codexServers() map[string]json.RawMessage {
 		if a := fields["args"]; a != "" {
 			spec["args"] = parseTOMLStringList(a)
 		}
+		if len(headers) > 0 {
+			spec["headers"] = headers
+		}
 		raw, _ := json.Marshal(spec)
 		out[name] = raw
-		name = ""
+		name, section = "", ""
 		fields = map[string]string{}
+		headers = map[string]string{}
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[mcp_servers.") && strings.HasSuffix(trim, "]") && !strings.Contains(trim, ".headers") && !strings.Contains(trim, ".env") && !strings.Contains(trim, ".http_headers") {
+		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
+			table := strings.TrimSuffix(strings.TrimPrefix(trim, "["), "]")
+			if rest, ok := strings.CutPrefix(table, "mcp_servers."); ok {
+				base, sub, nested := strings.Cut(rest, ".")
+				base = strings.Trim(base, `"'`)
+				if nested && (sub == "http_headers" || sub == "headers") {
+					if name != "" && name != base {
+						flush()
+					}
+					name = base
+					section = "headers"
+					continue
+				}
+				if nested {
+					if name != "" && name != base {
+						flush()
+					}
+					name = base
+					section = sub
+					continue
+				}
+				flush()
+				name = base
+				section = ""
+				continue
+			}
 			flush()
-			name = strings.TrimSuffix(strings.TrimPrefix(trim, "[mcp_servers."), "]")
-			name = strings.Trim(name, `"'`)
 			continue
 		}
-		if name == "" || !strings.Contains(trim, "=") || strings.HasPrefix(trim, "[") {
-			if strings.HasPrefix(trim, "[") {
-				flush()
-			}
+		if name == "" || !strings.Contains(trim, "=") {
 			continue
 		}
 		k, v, _ := strings.Cut(trim, "=")
-		fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if section == "headers" {
+			headers[strings.Trim(k, `"'`)] = unquoteTOML(v)
+			continue
+		}
+		if section == "" {
+			fields[k] = v
+		}
 	}
 	flush()
 	return out

@@ -159,8 +159,10 @@ func TestProbeStdio(t *testing.T) {
 func TestCodexServersFromTOML(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
-	os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(`
+	codexHome := filepath.Join(home, "codex-home")
+	t.Setenv("CODEX_HOME", codexHome)
+	os.MkdirAll(codexHome, 0o755)
+	os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(`
 [mcp_servers.penpot]
 url = "https://example.dev/mcp"
 
@@ -179,7 +181,7 @@ API_KEY = "k"
 		t.Fatalf("codex servers = %v", got)
 	}
 	penpot, ok := ParseSpec("penpot", got["penpot"])
-	if !ok || penpot.Transport != TransportHTTP || penpot.URL != "https://example.dev/mcp" {
+	if !ok || penpot.Transport != TransportHTTP || penpot.URL != "https://example.dev/mcp" || penpot.Headers["Authorization"] != "Bearer secret" {
 		t.Fatalf("penpot = %+v ok=%v", penpot, ok)
 	}
 	shared, ok := ParseSpec("shared", got["shared"])
