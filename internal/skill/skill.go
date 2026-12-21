@@ -29,6 +29,14 @@ func installedText() string {
 	return strings.ReplaceAll(handoffSkill, "{{JOURNAL}}", ".seraph/HANDOFF.md (outside the repo when the user's tooling provides one; otherwise add it to .git/info/exclude)")
 }
 
+func codexHome() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".codex")
+}
+
 func Targets() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -38,8 +46,8 @@ func Targets() []string {
 	if st, err := os.Stat(filepath.Join(home, ".cursor")); err == nil && st.IsDir() {
 		out = append(out, filepath.Join(home, ".cursor", "skills", Name, "SKILL.md"))
 	}
-	if st, err := os.Stat(filepath.Join(home, ".codex")); err == nil && st.IsDir() {
-		out = append(out, filepath.Join(home, ".codex", "skills", Name, "SKILL.md"))
+	if st, err := os.Stat(codexHome()); err == nil && st.IsDir() {
+		out = append(out, filepath.Join(codexHome(), "skills", Name, "SKILL.md"))
 	}
 	return out
 }
@@ -94,7 +102,7 @@ func SkillDirs() []string {
 	for _, dir := range []string{
 		filepath.Join(home, ".claude", "skills"),
 		filepath.Join(home, ".cursor", "skills"),
-		filepath.Join(home, ".codex", "skills"),
+		filepath.Join(codexHome(), "skills"),
 		filepath.Join(home, ".cursor", "rules"),
 	} {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
@@ -135,8 +143,8 @@ func SyncFromClaude() ([]string, error) {
 	if st, err := os.Stat(filepath.Join(home, ".cursor")); err == nil && st.IsDir() {
 		destRoots = append(destRoots, filepath.Join(home, ".cursor", "skills"))
 	}
-	if st, err := os.Stat(filepath.Join(home, ".codex")); err == nil && st.IsDir() {
-		destRoots = append(destRoots, filepath.Join(home, ".codex", "skills"))
+	if st, err := os.Stat(codexHome()); err == nil && st.IsDir() {
+		destRoots = append(destRoots, filepath.Join(codexHome(), "skills"))
 	}
 	var done []string
 	for _, e := range entries {
@@ -177,8 +185,8 @@ func writeConventions() error {
 			}
 		}
 	}
-	if st, err := os.Stat(filepath.Join(home, ".codex")); err == nil && st.IsDir() {
-		p := filepath.Join(home, ".codex", "AGENTS.md")
+	if st, err := os.Stat(codexHome()); err == nil && st.IsDir() {
+		p := filepath.Join(codexHome(), "AGENTS.md")
 		prev, _ := os.ReadFile(p)
 		block := "<!-- seraph-conventions -->\n" + text + "<!-- /seraph-conventions -->\n"
 		next := string(prev)

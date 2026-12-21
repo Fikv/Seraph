@@ -33,11 +33,7 @@ func ClaudeModels() []Model { return append([]Model(nil), claudeModels...) }
 
 func CodexModels() []Model {
 	out := []Model{{Agent: "codex", ID: "", Name: "Codex default", Provider: "OpenAI"}}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return out
-	}
-	data, err := os.ReadFile(filepath.Join(home, ".codex", "models_cache.json"))
+	data, err := os.ReadFile(filepath.Join(CodexHome(), "models_cache.json"))
 	if err != nil {
 		return out
 	}

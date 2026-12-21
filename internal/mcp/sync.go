@@ -410,6 +410,7 @@ func codexServers() map[string]json.RawMessage {
 	var name, section string
 	fields := map[string]string{}
 	headers := map[string]string{}
+	env := map[string]string{}
 	flush := func() {
 		if name == "" {
 			return
@@ -427,11 +428,15 @@ func codexServers() map[string]json.RawMessage {
 		if len(headers) > 0 {
 			spec["headers"] = headers
 		}
+		if len(env) > 0 {
+			spec["env"] = env
+		}
 		raw, _ := json.Marshal(spec)
 		out[name] = raw
 		name, section = "", ""
 		fields = map[string]string{}
 		headers = map[string]string{}
+		env = map[string]string{}
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		trim := strings.TrimSpace(line)
@@ -446,6 +451,14 @@ func codexServers() map[string]json.RawMessage {
 					}
 					name = base
 					section = "headers"
+					continue
+				}
+				if nested && sub == "env" {
+					if name != "" && name != base {
+						flush()
+					}
+					name = base
+					section = "env"
 					continue
 				}
 				if nested {
@@ -471,6 +484,10 @@ func codexServers() map[string]json.RawMessage {
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		if section == "headers" {
 			headers[strings.Trim(k, `"'`)] = unquoteTOML(v)
+			continue
+		}
+		if section == "env" {
+			env[strings.Trim(k, `"'`)] = unquoteTOML(v)
 			continue
 		}
 		if section == "" {

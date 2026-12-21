@@ -185,7 +185,7 @@ API_KEY = "k"
 		t.Fatalf("penpot = %+v ok=%v", penpot, ok)
 	}
 	shared, ok := ParseSpec("shared", got["shared"])
-	if !ok || shared.Command != "npx" || !reflect.DeepEqual(shared.Args, []string{"-y", "shared"}) {
+	if !ok || shared.Command != "npx" || !reflect.DeepEqual(shared.Args, []string{"-y", "shared"}) || shared.Env["API_KEY"] != "k" {
 		t.Fatalf("shared = %+v ok=%v", shared, ok)
 	}
 }

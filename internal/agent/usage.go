@@ -318,15 +318,7 @@ func fetchCodexLimits(ctx context.Context) ([]Limit, error) {
 }
 
 func codexAuth() (string, string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", "", err
-	}
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		dir = filepath.Join(home, ".codex")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	data, err := os.ReadFile(filepath.Join(CodexHome(), "auth.json"))
 	if err != nil {
 		return "", "", err
 	}

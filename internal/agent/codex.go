@@ -17,7 +17,12 @@ func (Codex) Args(s Spec) []string {
 	if s.SystemPrompt != "" {
 		prompt = s.SystemPrompt + "\n\n---\n\n" + prompt
 	}
-	args := []string{"exec", "--json", "--skip-git-repo-check", "--trust"}
+	args := []string{"exec", "--json", "--skip-git-repo-check"}
+	switch s.Approval {
+	case ApprovalReadOnly, ApprovalAsk, ApprovalCheck:
+	default:
+		args = append(args, "--trust")
+	}
 	if s.Dir != "" {
 		args = append(args, "--cd", s.Dir)
 	}

@@ -132,13 +132,30 @@ func Next(name string) string {
 
 var ErrNotInstalled = errors.New("agent binary not found")
 
+func CodexHome() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".codex")
+}
+
 func Locate(d Driver) (string, error) {
 	if p, err := exec.LookPath(d.Binary()); err == nil {
 		return p, nil
 	}
 	home, _ := os.UserHomeDir()
-	for _, dir := range []string{".local/bin", ".claude/local", ".codex/packages/standalone/current/bin", "bin"} {
-		p := filepath.Join(home, dir, d.Binary())
+	dirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".claude", "local"),
+		filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
+		filepath.Join(home, "bin"),
+	}
+	if d.Name() == "codex" {
+		dirs = append([]string{filepath.Join(CodexHome(), "packages", "standalone", "current", "bin")}, dirs...)
+	}
+	for _, dir := range dirs {
+		p := filepath.Join(dir, d.Binary())
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p, nil
 		}

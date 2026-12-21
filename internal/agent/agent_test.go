@@ -119,7 +119,7 @@ func TestArgsEndWithPrompt(t *testing.T) {
 		t.Errorf("codex resume must set sandbox on exec before resume, got %v", resume)
 	}
 	ask := strings.Join(Codex{}.Args(Spec{Prompt: "why", ResumeID: "t1", Approval: ApprovalAsk, Dir: "/repo"}), " ")
-	if !strings.Contains(ask, "--sandbox read-only") || !strings.Contains(ask, " resume t1 why") {
+	if !strings.Contains(ask, "--sandbox read-only") || !strings.Contains(ask, " resume t1 why") || strings.Contains(ask, "--trust") {
 		t.Errorf("codex ask resume must stay read-only, got %s", ask)
 	}
 	check := strings.Join(Codex{}.Args(Spec{Prompt: "check", Approval: ApprovalCheck}), " ")
