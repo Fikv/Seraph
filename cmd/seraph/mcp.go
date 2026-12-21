@@ -15,9 +15,9 @@ import (
 const mcpUsage = `usage:
   seraph mcp list
   seraph mcp search [query]
-  seraph mcp add <registry-name> [-name n] [-option i] [-e KEY=VALUE]... [-no-claude] [-no-cursor]
+  seraph mcp add <registry-name> [-name n] [-option i] [-e KEY=VALUE]... [-no-claude] [-no-cursor] [-no-codex]
   seraph mcp test <name>
-  seraph mcp import <name>|all   (take over servers added in Claude Code or Cursor)
+  seraph mcp import <name>|all   (take over servers added in Claude Code, Cursor or Codex)
   seraph mcp trust|untrust <name> (workers use its tools without asking)
   seraph mcp rm <name>`
 
@@ -142,6 +142,9 @@ func printServer(s mcp.Server) {
 	if s.Cursor {
 		targets = append(targets, t.FG(t.Cyan).Render("◆ cursor"))
 	}
+	if s.Codex {
+		targets = append(targets, t.FG(t.Mint).Render("⬡ codex"))
+	}
 	fmt.Printf("%s %-24s %-6s %-12s %s\n", t.FG(t.Gold).Render("✦"), s.Name, s.Transport, status, strings.Join(targets, " "))
 	fmt.Println(t.FG(t.Faint).Render("    " + s.CommandLine()))
 	if s.Error != "" {
@@ -179,6 +182,7 @@ func mcpAdd(ctx context.Context, cfg *mcp.Config, args []string) error {
 	option := fs.Int("option", 0, "")
 	noClaude := fs.Bool("no-claude", false, "")
 	noCursor := fs.Bool("no-cursor", false, "")
+	noCodex := fs.Bool("no-codex", false, "")
 	var envs multiFlag
 	fs.Var(&envs, "e", "")
 	if len(args) == 0 {
@@ -221,7 +225,7 @@ func mcpAdd(ctx context.Context, cfg *mcp.Config, args []string) error {
 		}
 		return fmt.Errorf("%w (set with -e: %s)", err, strings.Join(missing, ", "))
 	}
-	s.Claude, s.Cursor = !*noClaude, !*noCursor
+	s.Claude, s.Cursor, s.Codex = !*noClaude, !*noCursor, !*noCodex
 	fmt.Println(t.FG(t.Dim).Render("downloading and testing " + s.CommandLine() + " …"))
 	mcp.Check(ctx, &s)
 	if err := mcp.Apply(ctx, s); err != nil {

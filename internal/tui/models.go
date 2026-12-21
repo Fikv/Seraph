@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"seraph/internal/agent"
 	t "seraph/internal/theme"
@@ -32,6 +33,8 @@ type modelPicker struct {
 	view   []int
 	sel    int
 	back   screen
+	agent  string
+	model  string
 	onPick func(agent.Model)
 }
 
@@ -48,6 +51,20 @@ var providerColors = map[string]t.RGB{
 	"Alibaba":     t.Gold,
 }
 
+func agentProvider(agentName, model string) string {
+	switch agentName {
+	case "cursor":
+		if model == "" {
+			return "Cursor"
+		}
+		return agent.ProviderOf(model)
+	case "codex":
+		return "OpenAI"
+	default:
+		return "Anthropic"
+	}
+}
+
 func providerBadge(p string) string {
 	c, ok := providerColors[p]
 	if !ok {
@@ -58,7 +75,8 @@ func providerBadge(p string) string {
 
 func (m *Model) catalog() []agent.Model {
 	out := agent.ClaudeModels()
-	return append(out, m.cursorModels...)
+	out = append(out, m.cursorModels...)
+	return append(out, agent.CodexModels()...)
 }
 
 func (m *Model) loadCatalog() tea.Cmd {
@@ -100,14 +118,7 @@ func (m *Model) modelName(agentName, id string) string {
 
 func (m *Model) modelLabel() string {
 	name := m.modelName(m.opt.Agent, m.opt.Model)
-	provider := "Anthropic"
-	if m.opt.Agent == "cursor" {
-		provider = agent.ProviderOf(m.opt.Model)
-		if m.opt.Model == "" {
-			provider = "Cursor"
-		}
-	}
-	return agentLabel(m.opt.Agent) + sDim.Render(" · ") + sIvory.Render(trunc(name, 28)) + " " + providerBadge(provider)
+	return agentLabel(m.opt.Agent) + sDim.Render(" · ") + sIvory.Render(trunc(name, 28)) + " " + providerBadge(agentProvider(m.opt.Agent, m.opt.Model))
 }
 
 func (m *Model) openModelPicker(back screen, onPick func(agent.Model)) tea.Cmd {
@@ -119,11 +130,17 @@ func (m *Model) openModelPicker(back screen, onPick func(agent.Model)) tea.Cmd {
 	in.Placeholder = "filter by name, id or provider"
 	in.CharLimit = 60
 	in.Width = max(m.modalWidth()-10, 20)
-	m.picker = &modelPicker{filter: in, back: back, onPick: onPick}
+	curAgent, curModel := m.opt.Agent, m.opt.Model
+	if back == scrDetail {
+		if s, ok := m.mgr.Get(m.openID); ok {
+			curAgent, curModel = s.Agent, s.Model
+		}
+	}
+	m.picker = &modelPicker{filter: in, back: back, onPick: onPick, agent: curAgent, model: curModel}
 	m.applyModelFilter()
 	for i, idx := range m.picker.view {
 		md := m.catalog()[idx]
-		if md.Agent == m.opt.Agent && md.ID == m.opt.Model {
+		if md.Agent == curAgent && md.ID == curModel {
 			m.picker.sel = i
 		}
 	}
@@ -182,6 +199,9 @@ func (m *Model) modelsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.picker = nil
 		m.scr = p.back
+		if m.scr == scrDetail {
+			return m, m.fi.Focus()
+		}
 		return m, nil
 	case "up", "ctrl+p":
 		p.sel = max(p.sel-1, 0)
@@ -236,14 +256,17 @@ func (m *Model) modelPickerView() string {
 		md := cat[idx]
 		if md.Agent != lastAgent {
 			head := sGoldB.Render("✻ CLAUDE CODE")
-			if md.Agent == "cursor" {
+			switch md.Agent {
+			case "cursor":
 				head = t.FG(t.Cyan).Bold(true).Render("◆ CURSOR")
+			case "codex":
+				head = t.FG(t.Mint).Bold(true).Render("⬡ CODEX")
 			}
 			rows = append(rows, "", head)
 			lastAgent = md.Agent
 		}
 		cur := "  "
-		if md.Agent == m.opt.Agent && md.ID == m.opt.Model {
+		if md.Agent == p.agent && md.ID == p.model {
 			cur = sMint.Render("✓ ")
 		}
 		cursor, style := "  ", sIvory
@@ -266,7 +289,7 @@ func (m *Model) modelPickerView() string {
 		rows = append(rows, "", sDim.Render("  nothing matches"))
 	}
 	if m.catalogLoading {
-		rows = append(rows, "", sCyan.Render("  "+sparkle[(m.frame/3)%len(sparkle)]+" loading Cursor models…"))
+		rows = append(rows, "", sCyan.Render("  "+sparkle[(m.frame/3)%len(sparkle)]+" loading models…"))
 	}
 	if m.catalogErr != "" {
 		rows = append(rows, "", sRose.Render("  ✗ cursor: "+trunc(m.catalogErr, w-14)))
@@ -308,10 +331,10 @@ func untilText(ts time.Time) string {
 	return fmt.Sprintf("↻%dd", int(d.Hours()/24+0.5))
 }
 
-func (m *Model) claudeLimits(cells int, withReset bool) string {
-	l, ok := m.stats.limits, m.stats.hasLimits
+func (m *Model) agentLimits(name string, cells int, withReset bool) string {
+	l, ok := m.stats.limits[name]
 	if !ok || len(l.Windows) == 0 {
-		return sFaint.Render("limits: no data yet (updates when a Claude worker runs)")
+		return sFaint.Render("no data yet")
 	}
 	var parts []string
 	for _, w := range l.Windows {
@@ -330,18 +353,109 @@ func (m *Model) claudeLimits(cells int, withReset bool) string {
 	return out
 }
 
+func (m *Model) agentPercents(name string) string {
+	return m.agentPercentsForm(name, true, true)
+}
+
+func (m *Model) agentPercentsForm(name string, labels, age bool) string {
+	l, ok := m.stats.limits[name]
+	if !ok || len(l.Windows) == 0 {
+		return sFaint.Render("—")
+	}
+	var parts []string
+	for _, w := range l.Windows {
+		pct := sIvory.Render(fmt.Sprintf("%d%%", int(math.Round(w.Utilization*100))))
+		if labels {
+			parts = append(parts, sDim.Render(agent.WindowLabel(w.Window)+" ")+pct)
+		} else {
+			parts = append(parts, pct)
+		}
+	}
+	sep := sFaint.Render(" ")
+	if !labels {
+		sep = sFaint.Render("/")
+	}
+	out := strings.Join(parts, sep)
+	if age {
+		if d := time.Since(l.Captured); d > 15*time.Minute {
+			out += sFaint.Render(" " + ago(l.Captured))
+		}
+	}
+	return out
+}
+
+func (m *Model) agentPeak(name string) string {
+	l, ok := m.stats.limits[name]
+	if !ok || len(l.Windows) == 0 {
+		return sFaint.Render("—")
+	}
+	peak := 0.0
+	for _, w := range l.Windows {
+		if w.Utilization > peak {
+			peak = w.Utilization
+		}
+	}
+	return sIvory.Render(fmt.Sprintf("%d%%", int(math.Round(peak*100))))
+}
+
 func (m *Model) limitsLine(w int) string {
-	line := agentGlyph("claude") + " " + m.claudeLimits(8, true) + sFaint.Render("     ") +
-		agentGlyph("cursor") + " " + sDim.Render(m.cursorPlanText())
-	if lipgloss.Width(line) > w {
-		line = agentGlyph("claude") + " " + m.claudeLimits(6, false)
+	if m.h < 26 {
+		return m.fitLimits(w)
+	}
+	var lines []string
+	for _, name := range agent.Names() {
+		line := agentGlyph(name) + " " + m.agentLimits(name, 6, true)
+		if name == "cursor" && m.cursorPlan != "" {
+			line += sFaint.Render("  ") + sDim.Render(m.cursorPlan)
+		}
+		if lipgloss.Width(line) > w {
+			line = agentGlyph(name) + " " + m.agentLimits(name, 4, false)
+		}
+		if lipgloss.Width(line) > w {
+			line = agentGlyph(name) + " " + m.agentPercents(name)
+		}
+		if lipgloss.Width(line) > w {
+			line = ansi.Truncate(line, w, "…")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) compactLimits() string {
+	return m.fitLimits(0)
+}
+
+func (m *Model) fitLimits(w int) string {
+	forms := []string{m.limitsForm(true, true), m.limitsForm(false, true), m.limitsForm(false, false), m.peakLimits()}
+	for _, line := range forms {
+		if w <= 0 || lipgloss.Width(line) <= w {
+			return line
+		}
+	}
+	line := forms[len(forms)-1]
+	if w > 0 && lipgloss.Width(line) > w {
+		return ansi.Truncate(line, w, "…")
 	}
 	return line
 }
 
-func (m *Model) cursorPlanText() string {
-	if m.cursorPlan == "" {
-		return "usage not exposed by the CLI"
+func (m *Model) limitsForm(labels, age bool) string {
+	var parts []string
+	for _, name := range agent.Names() {
+		parts = append(parts, agentGlyph(name)+" "+m.agentPercentsForm(name, labels, age))
 	}
-	return m.cursorPlan + " · usage not exposed by the CLI"
+	gap := "   "
+	if !labels {
+		gap = "  "
+	}
+	return strings.Join(parts, sFaint.Render(gap))
+}
+
+func (m *Model) peakLimits() string {
+	var parts []string
+	for _, name := range agent.Names() {
+		parts = append(parts, agentGlyph(name)+" "+m.agentPeak(name))
+	}
+	return strings.Join(parts, sFaint.Render("  "))
 }

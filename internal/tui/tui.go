@@ -161,6 +161,8 @@ type Model struct {
 	catalogErr     string
 	cursorPlan     string
 	diff           *diffState
+	limitsAt       time.Time
+	limitsBusy     bool
 
 	hover       string
 	zoneIDs     []string
@@ -224,7 +226,7 @@ func newModel(mgr *orch.Manager, opt Options) *Model {
 	m.logoStyle = logoStyleFor(mgr.Store().Setting(LogoStyleSetting))
 	defer m.refreshStats()
 	if !opt.AgentSet {
-		if a := mgr.Store().Setting(DefaultAgentSetting); a == "claude" || a == "cursor" {
+		if a := mgr.Store().Setting(DefaultAgentSetting); a == "claude" || a == "cursor" || a == "codex" {
 			m.opt.Agent = a
 			m.opt.Model = mgr.Store().Setting(DefaultModelSetting)
 		}
@@ -264,7 +266,7 @@ func (m *Model) tickEvery() time.Duration {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(tick(m.tickEvery()), m.probeVersions(), waitBus(m.opt.Updates), m.loadCatalog(), m.probePlan())
+	return tea.Batch(tick(m.tickEvery()), m.probeVersions(), waitBus(m.opt.Updates), m.loadCatalog(), m.probePlan(), m.probeLimits())
 }
 
 func waitBus(ch <-chan string) tea.Cmd {
@@ -364,7 +366,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.scr == scrDetail {
 			m.refreshDetail(false)
 		}
-		return m, tick(m.tickEvery())
+		cmds := []tea.Cmd{tick(m.tickEvery())}
+		if !m.limitsBusy && time.Since(m.limitsAt) > 3*time.Minute {
+			cmds = append(cmds, m.probeLimits())
+		}
+		return m, tea.Batch(cmds...)
 	case mcpSearchMsg, mcpDoneMsg:
 		return m.mcpMsg(msg)
 	case busMsg:
@@ -386,6 +392,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case cursorPlanMsg:
 		m.cursorPlan = string(msg)
+		return m, nil
+	case limitsMsg:
+		m.limitsBusy = false
+		m.refreshStats()
 		return m, nil
 	case versionsMsg:
 		m.versions = msg
@@ -783,6 +793,25 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setFlash("full transcript: thinking, tools and commits · tab hides them", false)
 		}
 		return m, nil
+	case "ctrl+a":
+		s, ok := m.mgr.Get(m.openID)
+		if !ok {
+			return m, nil
+		}
+		if m.mgr.Active(s.ID) {
+			m.setFlash("wait until this worker stops before switching its model", true)
+			return m, nil
+		}
+		m.fi.Blur()
+		id := s.ID
+		return m, m.openModelPicker(scrDetail, func(md agent.Model) {
+			if err := m.mgr.SwitchModel(id, md.Agent, md.ID); err != nil {
+				m.setFlash(err.Error(), true)
+			} else {
+				m.setFlash("next message uses "+md.Name+" via "+md.Agent, false)
+			}
+			m.fi.Focus()
+		})
 	case "ctrl+y":
 		s, ok := m.mgr.Get(m.openID)
 		if !ok {
@@ -879,11 +908,7 @@ func (m *Model) composeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.composeTeam {
 			m.composeTeam = false
-			ag, model := m.opt.Agent, m.opt.Model
-			if ag != "claude" {
-				ag, model = "claude", ""
-			}
-			id, err := m.mgr.StartTeam(orch.TeamOpts{Goal: text, Repo: m.spawnRepo(), Dir: m.opt.Dir, ProjectID: m.projectID(), Agent: ag, Model: model, Approval: m.opt.Approval})
+			id, err := m.mgr.StartTeam(orch.TeamOpts{Goal: text, Repo: m.spawnRepo(), Dir: m.opt.Dir, ProjectID: m.projectID(), Agent: m.opt.Agent, Model: m.opt.Model, Approval: m.opt.Approval})
 			m.scr = scrBoard
 			if err != nil {
 				m.setFlash("orchestrator failed: "+err.Error(), true)
@@ -1013,6 +1038,23 @@ func (m *Model) repoLabel() string {
 }
 
 type cursorPlanMsg string
+
+type limitsMsg struct{}
+
+func (m *Model) probeLimits() tea.Cmd {
+	if m.limitsBusy {
+		return nil
+	}
+	m.limitsBusy = true
+	m.limitsAt = time.Now()
+	mgr := m.mgr
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		mgr.RefreshLimits(ctx)
+		return limitsMsg{}
+	}
+}
 
 func (m *Model) probePlan() tea.Cmd {
 	c := m.cache()

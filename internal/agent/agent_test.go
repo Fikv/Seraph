@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -54,6 +55,40 @@ func TestCursorParse(t *testing.T) {
 	}
 }
 
+func TestCursorTeamMCPPrepare(t *testing.T) {
+	dir := t.TempDir()
+	cleanup := prepareRun(Cursor{}, Spec{Dir: dir, Team: []string{"/bin/seraph", "team", "abc"}})
+	data, err := os.ReadFile(dir + "/.cursor/mcp.json")
+	if err != nil || !strings.Contains(string(data), "seraph_team") || !strings.Contains(string(data), "abc") {
+		t.Fatalf("mcp.json = %s err=%v", data, err)
+	}
+	cleanup()
+	if _, err := os.Stat(dir + "/.cursor/mcp.json"); !os.IsNotExist(err) {
+		t.Fatal("temporary cursor mcp.json should be removed")
+	}
+}
+
+func TestCodexParse(t *testing.T) {
+	c := Codex{}
+	cases := []struct {
+		line string
+		want []Event
+	}{
+		{`{"type":"thread.started","thread_id":"t1"}`, []Event{{Kind: KindInit, SessionID: "t1"}}},
+		{`{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"ls","status":"in_progress"}}`,
+			[]Event{{Kind: KindToolStart, Tool: "Shell", Text: "ls"}}},
+		{`{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"ls","aggregated_output":"boom","status":"failed"}}`,
+			[]Event{{Kind: KindToolEnd, Tool: "Shell", IsError: true, Text: "boom"}}},
+		{`{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"hello"}}`, []Event{{Kind: KindText, Text: "hello"}}},
+		{`{"type":"item.completed","item":{"id":"i3","type":"reasoning","text":"hmm"}}`, []Event{{Kind: KindThinking, Text: "hmm"}}},
+		{`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":2}}`, []Event{{Kind: KindResult}}},
+		{`{"type":"turn.failed","error":{"message":"usage limit reached"}}`, []Event{{Kind: KindResult, Text: "usage limit reached", IsError: true, Limited: true}}},
+	}
+	for _, tc := range cases {
+		assertEvents(t, tc.line, c.Parse([]byte(tc.line)), tc.want)
+	}
+}
+
 func TestArgsEndWithPrompt(t *testing.T) {
 	for _, d := range []Driver{Claude{}, Cursor{}} {
 		args := d.Args(Spec{Prompt: "-do it", Approval: ApprovalYolo, ResumeID: "r1", AddDirs: []string{"/notes"}})
@@ -63,6 +98,33 @@ func TestArgsEndWithPrompt(t *testing.T) {
 		if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != "-do it" {
 			t.Errorf("%s: prompt must follow --, got %v", d.Name(), args)
 		}
+	}
+	args := Codex{}.Args(Spec{Prompt: "-do it", Approval: ApprovalYolo, Dir: "/repo", AddDirs: []string{"/notes"}, Team: []string{"seraph", "team", "abc"}})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--add-dir /notes") || !strings.Contains(joined, "--cd /repo") {
+		t.Errorf("codex: missing dir flags, got %v", args)
+	}
+	if !strings.Contains(joined, `mcp_servers.seraph_team.command="seraph"`) {
+		t.Errorf("codex: missing team mcp, got %v", args)
+	}
+	if n := len(args); n < 1 || args[n-1] != "-do it" {
+		t.Errorf("codex: prompt must be last, got %v", args)
+	}
+	resume := Codex{}.Args(Spec{Prompt: "again", ResumeID: "t1", Approval: ApprovalSafe, Model: "gpt-6.3-astra"})
+	joinedResume := strings.Join(resume, " ")
+	if resume[0] != "exec" || !strings.Contains(joinedResume, " resume t1 again") || resume[len(resume)-2] != "t1" || resume[len(resume)-1] != "again" {
+		t.Errorf("codex resume args = %v", resume)
+	}
+	if !strings.Contains(joinedResume, "--sandbox workspace-write") || strings.Contains(joinedResume, "resume --sandbox") {
+		t.Errorf("codex resume must set sandbox on exec before resume, got %v", resume)
+	}
+	ask := strings.Join(Codex{}.Args(Spec{Prompt: "why", ResumeID: "t1", Approval: ApprovalAsk, Dir: "/repo"}), " ")
+	if !strings.Contains(ask, "--sandbox read-only") || !strings.Contains(ask, " resume t1 why") || strings.Contains(ask, "--trust") {
+		t.Errorf("codex ask resume must stay read-only, got %s", ask)
+	}
+	check := strings.Join(Codex{}.Args(Spec{Prompt: "check", Approval: ApprovalCheck}), " ")
+	if !strings.Contains(check, "--sandbox workspace-write") {
+		t.Errorf("codex check must allow test commands, got %s", check)
 	}
 }
 
@@ -88,6 +150,9 @@ func TestRateLimitAndModels(t *testing.T) {
 		t.Fatalf("limits = %+v", evs[0].Limits)
 	}
 	out := "Available models\n\nauto - Auto (default)\ngpt-5.3-codex - Codex 5.3\nclaude-opus-5-5-high - Claude Opus 5.5 1M High\ngrok-4.7-low-fast - Grok 4.7  Low Fast​​\nmuse-spark-1.3 - Muse Spark 1.3\nglm-5.2 - GLM 5.2\nweird-model - Weird\n"
+	if got := CodexModels(); len(got) == 0 || got[0].Agent != "codex" || got[0].Provider != "OpenAI" {
+		t.Fatalf("codex models = %+v", got)
+	}
 	ms := ParseCursorModels(out)
 	want := map[string]string{"auto": "Cursor", "gpt-5.3-codex": "OpenAI", "claude-opus-5-5-high": "Anthropic", "grok-4.7-low-fast": "xAI", "muse-spark-1.3": "Meta", "glm-5.2": "Z.ai", "weird-model": "unknown"}
 	if len(ms) != len(want) || ms[0].ID != "auto" {
@@ -101,7 +166,7 @@ func TestRateLimitAndModels(t *testing.T) {
 			t.Errorf("name not cleaned: %q", m.Name)
 		}
 	}
-	if WindowLabel("five_hour") != "5h" || WindowLabel("seven_day_opus") != "7d opus" {
+	if WindowLabel("five_hour") != "5h" || WindowLabel("seven_day_opus") != "7d opus" || WindowLabel("auto") != "auto" || WindowLabel("api") != "api" || WindowLabel("included") != "plan" || WindowLabel("monthly") != "mo" {
 		t.Fatal("window labels")
 	}
 }

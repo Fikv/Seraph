@@ -43,6 +43,7 @@ type mcpForm struct {
 	focus  int
 	claude bool
 	cursor bool
+	codex  bool
 	err    string
 	width  int
 }
@@ -275,10 +276,15 @@ func (m *Model) mcpInstalledKey(key string) (tea.Model, tea.Cmd) {
 		st.cfg.Put(s)
 		st.busy[s.Name] = "syncing"
 		return m, runCmd(s, "apply")
+	case "3":
+		s.Codex = !s.Codex
+		st.cfg.Put(s)
+		st.busy[s.Name] = "syncing"
+		return m, runCmd(s, "apply")
 	case "d":
 		if st.removing != s.Name {
 			st.removing = s.Name
-			m.setFlash("press d again to remove "+s.Name+" from Seraph, Claude and Cursor", true)
+			m.setFlash("press d again to remove "+s.Name+" from Seraph, Claude, Cursor and Codex", true)
 			return m, nil
 		}
 		st.removing = ""
@@ -354,7 +360,7 @@ func (m *Model) openForm(e mcp.Entry) tea.Cmd {
 		m.setFlash("no installable package for "+e.Name, true)
 		return nil
 	}
-	f := &mcpForm{entry: e, opts: opts, claude: true, cursor: true}
+	f := &mcpForm{entry: e, opts: opts, claude: true, cursor: true, codex: true}
 	f.name = textinput.New()
 	f.name.Prompt = "  "
 	f.name.TextStyle = sIvory
@@ -378,7 +384,7 @@ func (f *mcpForm) setOption(i int) {
 	f.focus = min(f.focus, f.slots()-1)
 }
 
-func (f *mcpForm) slots() int { return 1 + len(f.inputs) + 3 }
+func (f *mcpForm) slots() int { return 1 + len(f.inputs) + 4 }
 
 func (f *mcpForm) slotName(i int) string {
 	switch {
@@ -390,6 +396,8 @@ func (f *mcpForm) slotName(i int) string {
 		return "claude"
 	case i == len(f.inputs)+2:
 		return "cursor"
+	case i == len(f.inputs)+3:
+		return "codex"
 	}
 	return "install"
 }
@@ -428,12 +436,12 @@ func (m *Model) mcpFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case " ":
-		if slot == "claude" || slot == "cursor" {
+		if slot == "claude" || slot == "cursor" || slot == "codex" {
 			return m.formToggle(slot)
 		}
 	case "enter":
 		switch slot {
-		case "claude", "cursor":
+		case "claude", "cursor", "codex":
 			return m.formToggle(slot)
 		case "install":
 			return m.formInstall()
@@ -453,10 +461,13 @@ func (m *Model) mcpFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) formToggle(slot string) (tea.Model, tea.Cmd) {
 	f := m.mcp.form
-	if slot == "claude" {
+	switch slot {
+	case "claude":
 		f.claude = !f.claude
-	} else {
+	case "cursor":
 		f.cursor = !f.cursor
+	default:
+		f.codex = !f.codex
 	}
 	return m, nil
 }
@@ -477,7 +488,7 @@ func (m *Model) formInstall() (tea.Model, tea.Cmd) {
 		f.err = err.Error()
 		return m, nil
 	}
-	s.Claude, s.Cursor = f.claude, f.cursor
+	s.Claude, s.Cursor, s.Codex = f.claude, f.cursor, f.codex
 	st.cfg.Put(s)
 	st.busy[s.Name] = "installing"
 	st.form = nil
@@ -516,7 +527,7 @@ func (m *Model) mcpClick(kind, arg string) (tea.Model, tea.Cmd) {
 		}
 		st.form.focus = n
 		switch slot := st.form.slotName(n); slot {
-		case "claude", "cursor":
+		case "claude", "cursor", "codex":
 			return m.formToggle(slot)
 		case "install":
 			return m.formInstall()
@@ -546,7 +557,7 @@ func statusBadge(s mcp.Server, busy string, frame int) string {
 	return sFaint.Render("· untested")
 }
 
-func targetBadges(claude, cursor bool) string {
+func targetBadges(claude, cursor, codex bool) string {
 	c := sFaint.Render("✻")
 	if claude {
 		c = sGold.Render("✻")
@@ -555,7 +566,11 @@ func targetBadges(claude, cursor bool) string {
 	if cursor {
 		u = sCyan.Render("◆")
 	}
-	return c + " " + u
+	x := sFaint.Render("⬡")
+	if codex {
+		x = sMint.Render("⬡")
+	}
+	return c + " " + u + " " + x
 }
 
 func (m *Model) mcpView() string {
@@ -578,7 +593,7 @@ func (m *Model) mcpView() string {
 	var keys string
 	if st.tab == 0 {
 		body = m.mcpInstalledView(bodyH)
-		keys = hints(m.w, m.chip("t", "t", "test"), m.chip("a", "a", "trust"), m.chip("1", "1", "claude"), m.chip("2", "2", "cursor"),
+		keys = hints(m.w, m.chip("t", "t", "test"), m.chip("a", "a", "trust"), m.chip("1", "1", "claude"), m.chip("2", "2", "cursor"), m.chip("3", "3", "codex"),
 			m.chip("d", "d", "remove"), m.chip("tab", "tab", "browse"), m.chip("esc", "esc", "back"))
 	} else {
 		body = m.mcpBrowseView(bodyH)
@@ -608,12 +623,12 @@ func (m *Model) mcpInstalledView(h int) string {
 		} else if m.hover == fmt.Sprintf("mcp:%d", i) {
 			nameStyle = sLavender
 		}
-		name := trunc(s.Name, listW-26)
+		name := trunc(s.Name, listW-30)
 		if mcp.IsTrusted(m.mgr.Store(), s.Name) {
-			name = trunc(s.Name, listW-29) + " ⚡"
+			name = trunc(s.Name, listW-33) + " ⚡"
 		}
-		line := cursor + nameStyle.Render(fmt.Sprintf("%-*s", listW-26, name)) + " " +
-			targetBadges(s.Claude, s.Cursor) + "  " + statusBadge(s, st.busy[s.Name], m.frame)
+		line := cursor + nameStyle.Render(fmt.Sprintf("%-*s", listW-30, name)) + " " +
+			targetBadges(s.Claude, s.Cursor, s.Codex) + "  " + statusBadge(s, st.busy[s.Name], m.frame)
 		rows = append(rows, m.mark(fmt.Sprintf("mcp:%d", i), line))
 	}
 	selRow := 0
@@ -637,7 +652,7 @@ func (m *Model) mcpInstalledView(h int) string {
 			} else if b := st.busy[e.Name]; b != "" {
 				status = statusBadge(e.Server, b, m.frame)
 			}
-			where := targetBadges(e.Has("claude"), e.Has("cursor"))
+			where := targetBadges(e.Has("claude"), e.Has("cursor"), e.Has("codex"))
 			if e.Scope == "local" {
 				where += sRose.Render(" local")
 			}
@@ -701,7 +716,11 @@ func (m *Model) serverDetail(s mcp.Server, w, h int) string {
 	if s.Cursor {
 		cursor = sCyan.Render("[✓]")
 	}
-	lines = append(lines, row("enabled", m.mark("key:1", claude+" "+agentLabel("claude"))+"   "+m.mark("key:2", cursor+" "+agentLabel("cursor"))))
+	codex := sFaint.Render("[ ]")
+	if s.Codex {
+		codex = sMint.Render("[✓]")
+	}
+	lines = append(lines, row("enabled", m.mark("key:1", claude+" "+agentLabel("claude"))+"   "+m.mark("key:2", cursor+" "+agentLabel("cursor"))+"   "+m.mark("key:3", codex+" "+agentLabel("codex"))))
 	lines = append(lines, m.mark("key:a", m.trustLine(s.Name, w)))
 	if s.Error != "" {
 		lines = append(lines, "", wrap.Render(sRose.Render("✗ "+trunc(s.Error, w*3))))
@@ -880,13 +899,13 @@ func (m *Model) formView() string {
 		}
 		return m.mark(fmt.Sprintf("form:%d", slot), s)
 	}
-	lines = append(lines, "", sFaint.Render("enable for")+"  "+toggle(nIn+1, f.claude, agentLabel("claude"), t.Gold)+"   "+toggle(nIn+2, f.cursor, agentLabel("cursor"), t.Cyan))
+	lines = append(lines, "", sFaint.Render("enable for")+"  "+toggle(nIn+1, f.claude, agentLabel("claude"), t.Gold)+"   "+toggle(nIn+2, f.cursor, agentLabel("cursor"), t.Cyan)+"   "+toggle(nIn+3, f.codex, agentLabel("codex"), t.Mint))
 
 	install := chipCap.Render("⏎ install")
-	if f.focus == nIn+3 || m.hover == fmt.Sprintf("form:%d", nIn+3) {
+	if f.focus == nIn+4 || m.hover == fmt.Sprintf("form:%d", nIn+4) {
 		install = chipCapHover.Render("⏎ install")
 	}
-	lines = append(lines, "", m.mark(fmt.Sprintf("form:%d", nIn+3), install)+"   "+m.chip("esc", "esc", "cancel")+sFaint.Render("   tab/↑↓ move · space toggle"))
+	lines = append(lines, "", m.mark(fmt.Sprintf("form:%d", nIn+4), install)+"   "+m.chip("esc", "esc", "cancel")+sFaint.Render("   tab/↑↓ move · space toggle"))
 	if f.err != "" {
 		lines = append(lines, "", sRose.Render("✗ "+trunc(f.err, w)))
 	}
@@ -896,7 +915,7 @@ func (m *Model) formView() string {
 			focusAt = i
 		}
 	}
-	if f.focus == nIn+3 {
+	if f.focus == nIn+4 {
 		focusAt = len(lines) - 1
 	}
 	return modal("✦ INSTALL "+strings.ToUpper(trunc(f.entry.Display(), 40)), m.fitForm(lines, focusAt), m.modalWidth())

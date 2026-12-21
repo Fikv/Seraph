@@ -96,3 +96,50 @@ func TestCrossProcessView(t *testing.T) {
 		t.Fatal("deleted session should disappear after refresh")
 	}
 }
+
+func TestSwitchModel(t *testing.T) {
+	t.Setenv("SERAPH_HOME", t.TempDir())
+	t.Setenv("SERAPH_NO_MEMGUARD", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "t")
+	t.Setenv("GIT_AUTHOR_EMAIL", "t@t")
+	t.Setenv("GIT_COMMITTER_NAME", "t")
+	t.Setenv("GIT_COMMITTER_EMAIL", "t@t")
+	t.Setenv("SERAPH_TEST_NOTE", "done")
+	agent.Register("fake", fakeDriver{sleep: "0"})
+	st, err := store.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m, err := New(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	id, err := m.Spawn(SpawnOpts{Task: "switch me", Agent: "fake", Model: "one", Approval: agent.ApprovalSafe, Repo: gitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "worker done", func() bool { s, _ := m.Get(id); return s.Status == store.StatusDone })
+	before, _ := m.Get(id)
+	if before.AgentSessionID == "" {
+		t.Fatal("expected a session id after the first run")
+	}
+	if err := m.SwitchModel(id, "fake", "two"); err != nil {
+		t.Fatal(err)
+	}
+	same, _ := m.Get(id)
+	if same.Agent != "fake" || same.Model != "two" || same.AgentSessionID != before.AgentSessionID {
+		t.Fatalf("same-agent switch = %+v", same)
+	}
+	if err := m.SwitchModel(id, "cursor", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := m.Get(id)
+	if moved.Agent != "cursor" || moved.Model != "auto" || moved.AgentSessionID != "" || moved.PrimaryAgent != "fake" {
+		t.Fatalf("cross-agent switch = %+v", moved)
+	}
+	if err := m.SwitchModel(id, "nope", ""); err == nil {
+		t.Fatal("unknown agent must fail")
+	}
+}

@@ -41,8 +41,11 @@ func (m *Model) resilienceView() string {
 	if r.Agent == "claude" {
 		provider = "Anthropic"
 	}
+	if r.Agent == "codex" {
+		provider = "OpenAI"
+	}
 	if r.Model == "" || r.Model == "auto" {
-		provider = map[string]string{"claude": "Anthropic", "cursor": "Cursor"}[r.Agent]
+		provider = map[string]string{"claude": "Anthropic", "cursor": "Cursor", "codex": "OpenAI"}[r.Agent]
 	}
 	fb := agentGlyph(r.Agent) + " " + sIvory.Render(trunc(m.modelName(r.Agent, r.Model), 28)) + " " + providerBadge(provider)
 	skillState := sGold.Render("not installed · enter installs it")
@@ -56,7 +59,7 @@ func (m *Model) resilienceView() string {
 		{"Fallback model", fb, "Pick any model. Claude → Cursor survives an account limit; Opus → Sonnet survives a per-model weekly limit."},
 		{"Handoff journal (micro-tasks)", onOff(r.Journal), "Every writing agent plans small micro-tasks and keeps HANDOFF.md (outside the repo) updated after each one."},
 		{"Resume by itself after reset", onOff(r.AutoResume), "Without a usable fallback, a stopped worker continues on its own once the limit resets."},
-		{"Skill seraph-handoff", skillState, "The same protocol as a skill for Claude Code (~/.claude/skills) and Cursor, for work outside Seraph."},
+		{"Skill seraph-handoff", skillState, "The same protocol as a skill for Claude Code, Cursor and Codex, for work outside Seraph."},
 	}
 	labelW := 32
 	var lines []string

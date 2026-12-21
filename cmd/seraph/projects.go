@@ -16,7 +16,7 @@ import (
 
 const projectUsage = `usage:
   seraph project list
-  seraph project add <name> [-repo path]... [-notes dir] [-desc text] [-agent claude|cursor] [-parallel n]
+  seraph project add <name> [-repo path]... [-notes dir] [-desc text] [-agent claude|cursor|codex] [-parallel n]
   seraph project use <name>|-        (- = all projects)
   seraph project rm <name>`
 
