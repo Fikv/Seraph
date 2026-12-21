@@ -156,6 +156,38 @@ func TestProbeStdio(t *testing.T) {
 	}
 }
 
+func TestCodexServersFromTOML(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(`
+[mcp_servers.penpot]
+url = "https://example.dev/mcp"
+
+[mcp_servers.penpot.http_headers]
+Authorization = "Bearer secret"
+
+[mcp_servers.shared]
+command = "npx"
+args = ["-y", "shared"]
+
+[mcp_servers.shared.env]
+API_KEY = "k"
+`), 0o600)
+	got := codexServers()
+	if len(got) != 2 {
+		t.Fatalf("codex servers = %v", got)
+	}
+	penpot, ok := ParseSpec("penpot", got["penpot"])
+	if !ok || penpot.Transport != TransportHTTP || penpot.URL != "https://example.dev/mcp" {
+		t.Fatalf("penpot = %+v ok=%v", penpot, ok)
+	}
+	shared, ok := ParseSpec("shared", got["shared"])
+	if !ok || shared.Command != "npx" || !reflect.DeepEqual(shared.Args, []string{"-y", "shared"}) {
+		t.Fatalf("shared = %+v ok=%v", shared, ok)
+	}
+}
+
 func TestConfigInSQLiteAndLegacyImport(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("SERAPH_HOME", home)
@@ -169,7 +201,7 @@ func TestConfigInSQLiteAndLegacyImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, ok := c.Get("old"); !ok || !s.Claude {
+	if s, ok := c.Get("old"); !ok || !s.Claude || !s.Codex {
 		t.Fatalf("legacy mcp.json not imported: %+v", c.Servers)
 	}
 	if _, err := os.Stat(filepath.Join(home, "mcp.json")); !os.IsNotExist(err) {

@@ -37,11 +37,16 @@ func Apply(ctx context.Context, s Server) error {
 	} else {
 		errs = append(errs, cursorSet(s.Name, nil))
 	}
+	if s.Codex {
+		errs = append(errs, codexSet(ctx, s))
+	} else {
+		errs = append(errs, codexRemove(ctx, s.Name))
+	}
 	return errors.Join(errs...)
 }
 
 func Remove(ctx context.Context, name string) error {
-	return errors.Join(claudeRemove(ctx, name), cursorSet(name, nil))
+	return errors.Join(claudeRemove(ctx, name), cursorSet(name, nil), codexRemove(context.Background(), name))
 }
 
 func claudeAdd(ctx context.Context, s Server) error {
@@ -159,6 +164,8 @@ func (e External) Where() string {
 			parts = append(parts, "Claude Code (user scope)")
 		case t == "cursor":
 			parts = append(parts, "Cursor (~/.cursor/mcp.json)")
+		case t == "codex":
+			parts = append(parts, "Codex (~/.codex/config.toml)")
 		}
 	}
 	return strings.Join(parts, " + ")
@@ -245,6 +252,9 @@ func Externals(c *Config) []External {
 			add(name, "cursor", raw)
 		}
 	}
+	for name, raw := range codexServers() {
+		add(name, "codex", raw)
+	}
 	var out []External
 	for _, n := range order {
 		out = append(out, *byName[n])
@@ -273,6 +283,7 @@ func Import(c *Config, e External) Server {
 	s.Name = c.UniqueName(e.Name)
 	s.Claude = e.Has("claude") && e.Scope != "local"
 	s.Cursor = e.Has("cursor")
+	s.Codex = e.Has("codex")
 	s.Source = "imported from " + e.Where()
 	for k := range s.Headers {
 		s.Secrets = append(s.Secrets, k)
@@ -314,12 +325,165 @@ func Check(ctx context.Context, s *Server) {
 	s.CheckedAt = timeNow()
 	switch {
 	case errors.Is(err, ErrAuth):
-		s.Status, s.Error, s.Tools = StatusAuth, "needs login: run `claude mcp login "+s.Name+"` or `cursor-agent mcp login "+s.Name+"`", nil
+		s.Status, s.Error, s.Tools = StatusAuth, "needs login: run `claude mcp login "+s.Name+"`, `cursor-agent mcp login "+s.Name+"` or `codex mcp login "+s.Name+"`", nil
 	case err != nil:
 		s.Status, s.Error, s.Tools = StatusError, err.Error(), nil
 	default:
 		s.Status, s.Error, s.Tools = StatusOK, "", tools
 	}
+}
+
+func codexConfigPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".codex", "config.toml")
+}
+
+func codexSet(ctx context.Context, s Server) error {
+	_ = codexRemove(ctx, s.Name)
+	args := []string{"mcp", "add", s.Name}
+	if s.Transport == TransportStdio {
+		keys := make([]string, 0, len(s.Env))
+		for k := range s.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			args = append(args, "--env", k+"="+s.Env[k])
+		}
+		args = append(args, "--", s.Command)
+		args = append(args, s.Args...)
+	} else {
+		args = append(args, "--url", s.URL)
+	}
+	out, err := exec.CommandContext(ctx, "codex", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("codex mcp add: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	if len(s.Headers) > 0 {
+		return codexWriteHeaders(s.Name, s.Headers)
+	}
+	return nil
+}
+
+func codexRemove(ctx context.Context, name string) error {
+	if _, ok := codexServers()[name]; !ok {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "codex", "mcp", "remove", name).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("codex mcp remove: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func codexServers() map[string]json.RawMessage {
+	data, err := os.ReadFile(codexConfigPath())
+	if err != nil {
+		return nil
+	}
+	out := map[string]json.RawMessage{}
+	var name string
+	fields := map[string]string{}
+	flush := func() {
+		if name == "" {
+			return
+		}
+		spec := map[string]any{}
+		if u := unquoteTOML(fields["url"]); u != "" {
+			spec["url"] = u
+		}
+		if c := unquoteTOML(fields["command"]); c != "" {
+			spec["command"] = c
+		}
+		if a := fields["args"]; a != "" {
+			spec["args"] = parseTOMLStringList(a)
+		}
+		raw, _ := json.Marshal(spec)
+		out[name] = raw
+		name = ""
+		fields = map[string]string{}
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "[mcp_servers.") && strings.HasSuffix(trim, "]") && !strings.Contains(trim, ".headers") && !strings.Contains(trim, ".env") && !strings.Contains(trim, ".http_headers") {
+			flush()
+			name = strings.TrimSuffix(strings.TrimPrefix(trim, "[mcp_servers."), "]")
+			name = strings.Trim(name, `"'`)
+			continue
+		}
+		if name == "" || !strings.Contains(trim, "=") || strings.HasPrefix(trim, "[") {
+			if strings.HasPrefix(trim, "[") {
+				flush()
+			}
+			continue
+		}
+		k, v, _ := strings.Cut(trim, "=")
+		fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	flush()
+	return out
+}
+
+func unquoteTOML(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func parseTOMLStringList(s string) []string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		p = unquoteTOML(strings.TrimSpace(p))
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func codexWriteHeaders(name string, headers map[string]string) error {
+	p := codexConfigPath()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	text := stripCodexTable(string(data), "mcp_servers."+name+".http_headers")
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(text, "\n"))
+	b.WriteString("\n\n[mcp_servers.")
+	b.WriteString(name)
+	b.WriteString(".http_headers]\n")
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s = %q\n", k, headers[k])
+	}
+	return os.WriteFile(p, []byte(b.String()), 0o600)
+}
+
+func stripCodexTable(text, table string) string {
+	head := "[" + table + "]"
+	var out []string
+	skip := false
+	for _, line := range strings.Split(text, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "[") {
+			skip = trim == head
+		}
+		if skip {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 var timeNow = time.Now

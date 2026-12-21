@@ -572,13 +572,7 @@ func (m *Model) todoFormView() string {
 	}
 	ag := sDim.Render("project default") + sFaint.Render("  ⏎ pick · ← clear")
 	if f.agent != "" {
-		provider := "Anthropic"
-		if f.agent == "cursor" {
-			provider = agent.ProviderOf(f.model)
-			if f.model == "" {
-				provider = "Cursor"
-			}
-		}
+		provider := agentProvider(f.agent, f.model)
 		ag = agentLabel(f.agent) + sDim.Render(" · ") + sIvory.Render(trunc(m.modelName(f.agent, f.model), 26)) + " " + providerBadge(provider)
 	}
 	prio := []string{"none", "low", "medium", "high"}[f.priority]

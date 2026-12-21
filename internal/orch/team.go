@@ -91,24 +91,24 @@ func (m *Manager) teamSystem(s store.Session) (string, []string, bool) {
 	if dir != "" {
 		dirs = append(dirs, dir)
 	}
-	claude := s.Agent == "claude"
+	hasTools := s.Agent == "claude" || s.Agent == "cursor" || s.Agent == "codex"
 	if s.Role == roleOrchestrator {
 		landing := orchestratorWorktree
 		if !s.Worktree {
 			landing = fmt.Sprintf(orchestratorCheckout, s.Branch, s.Dir)
 		}
 		sys := fmt.Sprintf(orchestratorPrompt, branchOr(s.Branch), dir) + "\n" + landing
-		if !claude {
+		if !hasTools {
 			sys += "\n" + fmt.Sprintf(noTeamTools, s.Agent, dir)
 		}
-		return sys, dirs, claude
+		return sys, dirs, hasTools
 	}
 	parent := "the orchestrator"
 	if p, ok := m.Get(s.ParentID); ok {
 		parent = team.DisplayName(p)
 	}
 	tools := ""
-	if claude {
+	if hasTools {
 		extra := ""
 		if team.Depth(m.st, s) < team.MaxDepth {
 			extra = ", spawn_agent(name, role, task, paths[], readonly, model), wait_agents(agents[]), merge_agent(agent), stop_agent(agent) (you may create helpers of your own; keep it to what the task needs)"
@@ -118,7 +118,7 @@ func (m *Manager) teamSystem(s store.Session) (string, []string, bool) {
 	role := strings.TrimSpace(strings.SplitN(s.Title, ":", 2)[0])
 	sys := fmt.Sprintf(subagentPrompt, team.DisplayName(s), strings.ToLower(role), parent, branchOr(s.Branch),
 		team.Tree(m.st, s.TeamID, s.ID), dir, tools)
-	return sys + "\n" + fmt.Sprintf(workerPrompt, branchOr(s.Branch)), dirs, claude
+	return sys + "\n" + fmt.Sprintf(workerPrompt, branchOr(s.Branch)), dirs, hasTools
 }
 
 func (m *Manager) StartTeamLoop() {

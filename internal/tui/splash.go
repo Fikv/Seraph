@@ -104,7 +104,7 @@ func (m *Model) panelLines() []string {
 		row("repo", repo),
 		row("agents", strings.Join(agents, "   ")),
 		row("model", m.modelLabel()+sDim.Render(" · ")+approvalLabel(string(m.opt.Approval))),
-		row("limits", m.claudeLimits(6, true)),
+		row("limits", m.splashLimits()),
 		row("sessions", sessions),
 		row("storage", m.storageLine()),
 		row("state", sDim.Render(trunc(tildeHome(store.Home()), panelWidth-10))),
@@ -127,6 +127,10 @@ func (m *Model) panelLines() []string {
 		key("n", "summon")+"   "+key("p", "plan")+"   "+key("t", "todo")+"   "+key("g", "project")+"   "+key("a", "agent")+"   "+key("y", "mode")+"   "+key("q", "quit"),
 	)
 	return lines
+}
+
+func (m *Model) splashLimits() string {
+	return m.fitLimits(panelWidth - 10)
 }
 
 func ago(ts time.Time) string {

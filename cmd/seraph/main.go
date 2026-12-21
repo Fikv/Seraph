@@ -15,6 +15,7 @@ import (
 	"seraph/internal/agent"
 	"seraph/internal/logo"
 	"seraph/internal/orch"
+	"seraph/internal/skill"
 	"seraph/internal/store"
 	t "seraph/internal/theme"
 	"seraph/internal/tui"
@@ -47,12 +48,12 @@ Usage:
   seraph doctor                  check that agents are installed
   seraph models [filter]         models per agent with provider + usage limits
   seraph fallback [cmd]          on a usage limit: on, off, set cursor:<model>, journal on|off, resume on|off, clear
-  seraph skill install|show      the seraph-handoff skill for Claude Code and Cursor
+  seraph skill install|show      the seraph-handoff skill for Claude Code, Cursor and Codex
   seraph logo [cols] [rows]      print the angel emblem
   seraph logo style [line|orbit] choose the board/splash logo
 
 Flags (seraph and seraph run):
-  -a, -agent string   claude | cursor (default "claude", env SERAPH_AGENT)
+  -a, -agent string   claude | cursor | codex (default "claude", env SERAPH_AGENT)
   -m, -model string   model passed to the agent CLI
   -yolo               let agents run any command without asking
   -no-worktree        work directly in the current directory (run only)
@@ -174,6 +175,7 @@ func cwdRepo() (dir, repo string, err error) {
 }
 
 func cmdTUI(c *common) error {
+	_, _ = skill.Install()
 	mgr, stg, err := openManager()
 	if err != nil {
 		return err
@@ -208,8 +210,9 @@ func cmdRun(args []string) error {
 	}
 	task := strings.TrimSpace(strings.Join(rest, " "))
 	if task == "" {
-		return errors.New(`usage: seraph run [-a claude|cursor] "<task>"`)
+		return errors.New(`usage: seraph run [-a claude|cursor|codex] "<task>"`)
 	}
+	_, _ = skill.Install()
 	mgr, stg, err := openManager()
 	if err != nil {
 		return err

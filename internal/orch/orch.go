@@ -15,6 +15,7 @@ import (
 	"seraph/internal/agent"
 	"seraph/internal/bus"
 	"seraph/internal/mcp"
+	"seraph/internal/skill"
 	"seraph/internal/store"
 	"seraph/internal/team"
 	"seraph/internal/workspace"
@@ -389,6 +390,13 @@ func (m *Manager) Followup(id, prompt string) error {
 		return errors.New("the worker is still running; stop it first or wait")
 	}
 	resume := s.AgentSessionID
+	needPacket := resume == "" && s.Turns > 0
+	packetFrom := *s
+	if needPacket && s.PrimaryAgent != "" && s.PrimaryAgent != s.Agent {
+		packetFrom.Agent, packetFrom.Model = s.PrimaryAgent, s.PrimaryModel
+	}
+	dir := s.Dir
+	agentName, model := s.Agent, s.Model
 	m.mu.Unlock()
 	if m.RunningElsewhere(id) {
 		return errors.New("the worker is running in another seraph process; stop it first or wait")
@@ -397,10 +405,57 @@ func (m *Manager) Followup(id, prompt string) error {
 	m.mu.Lock()
 	m.localLog[id] = true
 	m.mu.Unlock()
-	if _, err := os.Stat(s.Dir); err != nil {
-		return fmt.Errorf("workspace is gone: %s", s.Dir)
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("workspace is gone: %s", dir)
+	}
+	if needPacket {
+		prompt = m.handoffPacket(packetFrom, "this conversation continues on "+agentName+" · "+firstNonEmpty(model, "default")) + "\n\n## Next message from the user\n" + prompt
 	}
 	m.start(id, prompt, resume, false)
+	return nil
+}
+
+func (m *Manager) SwitchModel(id, agentName, model string) error {
+	if _, err := agent.Get(agentName); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("no session %s", id)
+	}
+	if _, running := m.cancels[id]; running {
+		m.mu.Unlock()
+		return errors.New("the worker is running: switch its model when it stops")
+	}
+	if s.Agent == agentName && s.Model == model {
+		m.mu.Unlock()
+		return nil
+	}
+	prevAgent, prevModel := s.Agent, s.Model
+	if s.PrimaryAgent == "" {
+		s.PrimaryAgent, s.PrimaryModel = prevAgent, prevModel
+	}
+	s.Agent, s.Model = agentName, model
+	if prevAgent != agentName {
+		s.AgentSessionID = ""
+	}
+	s.UpdatedAt = time.Now()
+	snapshot := *s
+	m.mu.Unlock()
+	if m.RunningElsewhere(id) {
+		return errors.New("the worker is running in another seraph process; stop it first or wait")
+	}
+	if err := m.st.Save(snapshot); err != nil {
+		return err
+	}
+	note := fmt.Sprintf("model switched to %s · %s", agentName, firstNonEmpty(model, "default"))
+	if prevAgent != agentName {
+		note += " (new conversation with a handoff packet on the next message)"
+	}
+	m.record(id, agent.Event{Kind: agent.KindSystem, Text: note, Time: time.Now()})
+	m.publish(id, true)
 	return nil
 }
 
@@ -572,8 +627,13 @@ func (m *Manager) start(id, prompt, resume string, ask bool) {
 	if !ask {
 		m.withJournal(id, &spec)
 	}
+	spec.SystemPrompt += "\n\n" + skill.ConventionPrompt()
+	spec.AddDirs = append(spec.AddDirs, skill.SkillDirs()...)
 	if cfg, err := mcp.Load(m.st); err == nil {
 		spec.ApproveMCPs = cfg.AnyCursor()
+	}
+	if len(spec.Team) > 0 || len(spec.Permit) > 0 {
+		spec.ApproveMCPs = true
 	}
 	switch spec.Approval {
 	case agent.ApprovalSafe, agent.ApprovalTest, agent.ApprovalConfirm, agent.ApprovalYolo:
@@ -787,10 +847,12 @@ func (m *Manager) Plan(ctx context.Context, goal, agentName, model, repo string)
 	}
 	var text, result strings.Builder
 	runErr := agent.Run(ctx, d, agent.Spec{
-		Prompt:   fmt.Sprintf(plannerPrompt, goal),
-		Dir:      repo,
-		Model:    model,
-		Approval: agent.ApprovalReadOnly,
+		Prompt:       fmt.Sprintf(plannerPrompt, goal),
+		Dir:          repo,
+		Model:        model,
+		Approval:     agent.ApprovalReadOnly,
+		SystemPrompt: skill.ConventionPrompt(),
+		AddDirs:      skill.SkillDirs(),
 	}, func(ev agent.Event) {
 		switch ev.Kind {
 		case agent.KindText:
@@ -887,10 +949,36 @@ func (m *Manager) saveLimits(sessionID string, ls []agent.Limit) {
 	if s != nil {
 		name = s.Agent
 	}
-	data, err := json.Marshal(agent.Limits{Agent: name, Windows: ls, Captured: time.Now()})
-	if err == nil {
-		_ = m.st.SetSetting(limitsKey(name), string(data))
+	m.StoreLimits(agent.Limits{Agent: name, Windows: ls, Captured: time.Now()})
+}
+
+func (m *Manager) StoreLimits(l agent.Limits) {
+	if l.Agent == "" || len(l.Windows) == 0 {
+		return
 	}
+	if l.Captured.IsZero() {
+		l.Captured = time.Now()
+	}
+	data, err := json.Marshal(l)
+	if err == nil {
+		_ = m.st.SetSetting(limitsKey(l.Agent), string(data))
+	}
+}
+
+func (m *Manager) RefreshLimits(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, name := range agent.Names() {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			l, err := agent.FetchLimits(ctx, name)
+			if err != nil {
+				return
+			}
+			m.StoreLimits(l)
+		}(name)
+	}
+	wg.Wait()
 }
 
 func (m *Manager) Limits(agentName string) (agent.Limits, bool) {

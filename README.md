@@ -1,7 +1,7 @@
 # ✧ SERAPH
 
 Terminal orchestrator for coding agents, in an *angel heaven × neofuture* style.
-Run Claude Code and Cursor workers in parallel, each in its own git worktree,
+Run Claude Code, Cursor and Codex workers in parallel, each in its own git worktree,
 and watch them on one board.
 
 ## Supported agents
@@ -10,8 +10,9 @@ and watch them on one board.
 |--------|----------------|-----------------------------------------------------|
 | claude | `claude`       | `claude -p --output-format stream-json --verbose`  |
 | cursor | `cursor-agent` | `cursor-agent -p --output-format stream-json`       |
+| codex  | `codex`        | `codex exec --json`                                 |
 
-Both CLIs must be installed and signed in. Check with `seraph doctor`.
+The CLIs you use must be installed and signed in. Check with `seraph doctor`.
 
 ## Build
 
@@ -74,16 +75,19 @@ Lanes: **⟡ in flight** (working), **☩ needs you** (failed or stopped), **✦
 ## Models and limits
 
 `a` (or `tab` while composing) opens the model picker. Claude Code models are listed
-first, then everything `cursor-agent --list-models` offers for your account, each with
-the company that makes it (Anthropic, OpenAI, Google, xAI, Meta, DeepSeek, Moonshot AI,
-Z.ai, Cursor). Type to filter by name, id or provider. The choice is remembered and
-picking a Cursor model switches the worker to Cursor. Todos can pin their own model.
+first, then everything `cursor-agent --list-models` offers for your account, then Codex
+models from `~/.codex/models_cache.json`, each with the company that makes it (Anthropic,
+OpenAI, Google, xAI, Meta, DeepSeek, Moonshot AI, Z.ai, Cursor). Type to filter by name,
+id or provider. The choice is remembered and picking a model also picks its agent.
+In an open conversation `ctrl+a` switches that worker's model; a different agent starts
+a new conversation with a handoff packet. Todos can pin their own model.
 
-Usage bars come from the `rate_limit_event` Claude Code emits during a run: the
-5 hour and 7 day windows, coloured mint, gold above 60% and rose above 85%, with time
-to reset. They show on the board header, the start screen and the picker, and refresh
-whenever a Claude worker runs. `cursor-agent` does not expose usage, so Seraph only
-shows your Cursor plan.
+Usage bars show remaining Claude, Cursor and Codex limits: 5 hour and 7 day windows
+for Claude and Codex, and Auto / API usage for Cursor. They are coloured mint, gold
+above 60% and rose above 85%, with time to reset. They show on the board header, the
+start screen and the picker. Seraph reads the signed-in CLI credentials and refreshes
+the figures on start, every few minutes, and when a Claude worker reports a
+`rate_limit_event`. `seraph models` prints the same live snapshot.
 
 ## Permission modes and the agent window
 
@@ -238,21 +242,21 @@ Press `c` on the board (or pick **C · MCP** in the menu) to manage MCP servers:
 
 - **Browse registry** searches the official MCP Registry. Pick a server, choose how to run it
   (npm via `npx`, PyPI via `uvx`, Docker, or a remote HTTP/SSE endpoint), fill in the keys it
-  needs, and choose whether Claude, Cursor or both get it.
+  needs, and choose whether Claude, Cursor, Codex or all of them get it.
 - Installing downloads the server, runs a real MCP handshake and lists its tools.
-- **Installed** shows every server with its status and tools: `t` tests again, `1`/`2` toggle
-  Claude/Cursor, `d d` removes it.
+- **Installed** shows every server with its status and tools: `t` tests again, `1`/`2`/`3` toggle
+  Claude/Cursor/Codex, `d d` removes it.
 
-Seraph writes servers to Claude's user scope (`claude mcp add-json -s user`) and to
-`~/.cursor/mcp.json`, so workers and your own sessions see the same servers. Its own list lives
-in `~/.seraph/mcp.json` (mode 0600, since it can hold API keys).
+Seraph writes servers to Claude's user scope (`claude mcp add-json -s user`), to
+`~/.cursor/mcp.json` and to Codex (`codex mcp add`), so workers and your own sessions see the
+same servers. Its own list lives in SQLite under `~/.seraph`.
 
 The same from the shell:
 
 ```sh
 seraph mcp search github
 seraph mcp add io.github.domdomegg/filesystem-mcp
-seraph mcp add <name> -e API_KEY=... -no-cursor
+seraph mcp add <name> -e API_KEY=... -no-cursor -no-codex
 seraph mcp list | test <name> | rm <name>
 ```
 
@@ -263,9 +267,9 @@ built in with a pixel glitch, with a spinning star circling the ring. `seraph lo
 switches to the alternative mark (thin rounded letters with a comet running along a line);
 `seraph logo style orbit` switches back. `SERAPH_LOGO=orbit|line` overrides the setting for one run.
 
-Servers you added directly in Claude Code (`claude mcp add`) or Cursor show up under
-**◇ added outside Seraph**: `t` tests one, `i` imports it so Seraph manages it and `1`/`2`
-share it with the other agent (`seraph mcp import <name>|all` on the command line).
+Servers you added directly in Claude Code (`claude mcp add`), Cursor or Codex show up under
+**◇ added outside Seraph**: `t` tests one, `i` imports it so Seraph manages it and `1`/`2`/`3`
+share it with the other agents (`seraph mcp import <name>|all` on the command line).
 Claude's *local* (per-directory) servers are flagged, because workers run in worktrees and
 do not load them until you add them to the user scope. Tokens in URLs are always masked.
 

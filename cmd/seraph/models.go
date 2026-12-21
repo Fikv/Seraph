@@ -44,25 +44,35 @@ func cmdModels(args []string) error {
 	} else {
 		print("◆ cursor", cms)
 	}
+	print("⬡ codex", agent.CodexModels())
 	mgr, stg, err := openManager()
 	if err != nil {
 		return err
 	}
 	defer func() { mgr.Close(); stg.close() }()
-	l, ok := mgr.Limits("claude")
-	if !ok {
-		fmt.Println(dim.Render("limits: no data yet, they arrive with the next Claude worker run"))
-		return nil
-	}
-	fmt.Println(gold.Render("limits") + faint.Render("  claude · captured "+l.Captured.Format("2006-01-02 15:04")))
-	for _, w := range l.Windows {
-		cells := int(math.Round(math.Min(math.Max(w.Utilization, 0), 1) * 20))
-		reset := ""
-		if !w.ResetsAt.IsZero() {
-			reset = faint.Render("  resets " + w.ResetsAt.Local().Format("Mon 15:04") + " (in " + time.Until(w.ResetsAt).Round(time.Minute).String() + ")")
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	mgr.RefreshLimits(ctx)
+	cancel()
+	any := false
+	for _, name := range agent.Names() {
+		l, ok := mgr.Limits(name)
+		if !ok {
+			fmt.Println(dim.Render("limits: " + name + " · no data yet"))
+			continue
 		}
-		fmt.Printf("  %-8s %s%s %3d%%%s\n", agent.WindowLabel(w.Window), t.FG(t.Gold).Render(strings.Repeat("▰", cells)), faint.Render(strings.Repeat("▱", 20-cells)), int(math.Round(w.Utilization*100)), reset)
+		any = true
+		fmt.Println(gold.Render("limits") + faint.Render("  "+name+" · captured "+l.Captured.Format("2006-01-02 15:04")))
+		for _, w := range l.Windows {
+			cells := int(math.Round(math.Min(math.Max(w.Utilization, 0), 1) * 20))
+			reset := ""
+			if !w.ResetsAt.IsZero() {
+				reset = faint.Render("  resets " + w.ResetsAt.Local().Format("Mon 15:04") + " (in " + time.Until(w.ResetsAt).Round(time.Minute).String() + ")")
+			}
+			fmt.Printf("  %-8s %s%s %3d%%%s\n", agent.WindowLabel(w.Window), t.FG(t.Gold).Render(strings.Repeat("▰", cells)), faint.Render(strings.Repeat("▱", 20-cells)), int(math.Round(w.Utilization*100)), reset)
+		}
 	}
-	fmt.Println(dim.Render("  cursor: usage is not exposed by cursor-agent"))
+	if !any {
+		fmt.Println(dim.Render("limits: no data yet; Seraph refreshes them from the signed-in CLIs"))
+	}
 	return nil
 }

@@ -56,6 +56,8 @@ func agentGlyph(name string) string {
 		return sGold.Render("✻")
 	case "cursor":
 		return sCyan.Render("◆")
+	case "codex":
+		return sMint.Render("⬡")
 	}
 	return sLavender.Render("◇")
 }
@@ -66,6 +68,8 @@ func agentLabel(name string) string {
 		return sGoldB.Render("✻ claude")
 	case "cursor":
 		return t.FG(t.Cyan).Bold(true).Render("◆ cursor")
+	case "codex":
+		return t.FG(t.Mint).Bold(true).Render("⬡ codex")
 	}
 	return name
 }
