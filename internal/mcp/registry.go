@@ -194,6 +194,7 @@ func base(e Entry) Server {
 		Description: e.Description,
 		Claude:      true,
 		Cursor:      true,
+		Codex:       true,
 	}
 }
 

@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -27,6 +30,37 @@ var claudeModels = []Model{
 }
 
 func ClaudeModels() []Model { return append([]Model(nil), claudeModels...) }
+
+func CodexModels() []Model {
+	out := []Model{{Agent: "codex", ID: "", Name: "Codex default", Provider: "OpenAI"}}
+	data, err := os.ReadFile(filepath.Join(CodexHome(), "models_cache.json"))
+	if err != nil {
+		return out
+	}
+	var cache struct {
+		Models []struct {
+			Slug        string `json:"slug"`
+			DisplayName string `json:"display_name"`
+			Visibility  string `json:"visibility"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(data, &cache) != nil {
+		return out
+	}
+	seen := map[string]bool{}
+	for _, m := range cache.Models {
+		if m.Slug == "" || seen[m.Slug] || (m.Visibility != "" && m.Visibility != "list") {
+			continue
+		}
+		seen[m.Slug] = true
+		name := m.DisplayName
+		if name == "" {
+			name = m.Slug
+		}
+		out = append(out, Model{Agent: "codex", ID: m.Slug, Name: name, Provider: "OpenAI"})
+	}
+	return out
+}
 
 var providerPrefixes = []struct{ prefix, provider string }{
 	{"claude", "Anthropic"},
@@ -123,7 +157,7 @@ type Limits struct {
 	Captured time.Time `json:"captured"`
 }
 
-var windowOrder = map[string]int{"five_hour": 0, "seven_day": 1}
+var windowOrder = map[string]int{"five_hour": 0, "seven_day": 1, "auto": 0, "api": 1, "included": 2, "monthly": 2}
 
 func SortLimits(ls []Limit) {
 	sort.SliceStable(ls, func(i, j int) bool {
@@ -145,6 +179,14 @@ func WindowLabel(w string) string {
 		return "5h"
 	case "seven_day":
 		return "7d"
+	case "auto":
+		return "auto"
+	case "api":
+		return "api"
+	case "included":
+		return "plan"
+	case "monthly":
+		return "mo"
 	}
 	w = strings.ReplaceAll(w, "seven_day_", "7d ")
 	w = strings.ReplaceAll(w, "five_hour_", "5h ")

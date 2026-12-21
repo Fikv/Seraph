@@ -15,7 +15,7 @@ import (
 
 type viewStats struct {
 	at              time.Time
-	limits          agent.Limits
+	limits          map[string]agent.Limits
 	hasLimits       bool
 	activeMissions  int
 	missions        []store.Mission
@@ -28,8 +28,13 @@ type viewStats struct {
 }
 
 func (m *Model) refreshStats() {
-	s := viewStats{at: time.Now(), permissions: m.stats.permissions, waitingFor: m.stats.waitingFor}
-	s.limits, s.hasLimits = m.mgr.Limits("claude")
+	s := viewStats{at: time.Now(), permissions: m.stats.permissions, waitingFor: m.stats.waitingFor, limits: map[string]agent.Limits{}}
+	for _, name := range agent.Names() {
+		if l, ok := m.mgr.Limits(name); ok && len(l.Windows) > 0 {
+			s.limits[name] = l
+			s.hasLimits = true
+		}
+	}
 	s.limitBadge = m.limitBadge()
 	if avail, total, ok := agent.MemAvailableMB(); ok && avail < max(1200, total/6) {
 		badge := sGold.Render(fmt.Sprintf("⚠ RAM %d MB free", avail))

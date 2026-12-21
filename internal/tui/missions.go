@@ -492,13 +492,7 @@ func (m *Model) rolesView() string {
 		} else if m.hover == fmt.Sprintf("role:%d", i) {
 			style = sLavender
 		}
-		provider := "Anthropic"
-		if cfg.Agent == "cursor" {
-			provider = agent.ProviderOf(cfg.Model)
-			if cfg.Model == "" {
-				provider = "Cursor"
-			}
-		}
+		provider := agentProvider(cfg.Agent, cfg.Model)
 		src := sFaint.Render("default")
 		if custom {
 			src = sGold.Render("set")

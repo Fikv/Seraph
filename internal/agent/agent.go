@@ -105,9 +105,10 @@ type Driver interface {
 var drivers = map[string]Driver{
 	"claude": Claude{},
 	"cursor": Cursor{},
+	"codex":  Codex{},
 }
 
-func Names() []string { return []string{"claude", "cursor"} }
+func Names() []string { return []string{"claude", "cursor", "codex"} }
 
 func Register(name string, d Driver) { drivers[name] = d }
 
@@ -131,13 +132,30 @@ func Next(name string) string {
 
 var ErrNotInstalled = errors.New("agent binary not found")
 
+func CodexHome() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".codex")
+}
+
 func Locate(d Driver) (string, error) {
 	if p, err := exec.LookPath(d.Binary()); err == nil {
 		return p, nil
 	}
 	home, _ := os.UserHomeDir()
-	for _, dir := range []string{".local/bin", ".claude/local", "bin"} {
-		p := filepath.Join(home, dir, d.Binary())
+	dirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".claude", "local"),
+		filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
+		filepath.Join(home, "bin"),
+	}
+	if d.Name() == "codex" {
+		dirs = append([]string{filepath.Join(CodexHome(), "packages", "standalone", "current", "bin")}, dirs...)
+	}
+	for _, dir := range dirs {
+		p := filepath.Join(dir, d.Binary())
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p, nil
 		}
@@ -158,6 +176,9 @@ func Version(ctx context.Context, d Driver) (string, error) {
 	if len(fields) == 0 {
 		return "", errors.New("empty version output")
 	}
+	if d.Name() == "codex" && len(fields) > 1 {
+		return fields[len(fields)-1], nil
+	}
 	return fields[0], nil
 }
 
@@ -166,6 +187,8 @@ func Run(ctx context.Context, d Driver, spec Spec, emit func(Event)) error {
 	if err != nil {
 		return err
 	}
+	cleanup := prepareRun(d, spec)
+	defer cleanup()
 	cmd := exec.CommandContext(ctx, bin, d.Args(spec)...)
 	cmd.Dir = spec.Dir
 	cmd.Env = os.Environ()
@@ -185,6 +208,7 @@ func Run(ctx context.Context, d Driver, spec Spec, emit func(Event)) error {
 
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	lastText := ""
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 || line[0] != '{' {
@@ -193,6 +217,12 @@ func Run(ctx context.Context, d Driver, spec Spec, emit func(Event)) error {
 		for _, ev := range d.Parse(line) {
 			if ev.Time.IsZero() {
 				ev.Time = time.Now()
+			}
+			if ev.Kind == KindText && ev.Text != "" {
+				lastText = ev.Text
+			}
+			if ev.Kind == KindResult && ev.Text == "" {
+				ev.Text = lastText
 			}
 			emit(ev)
 		}

@@ -275,10 +275,11 @@ func (m *Model) emblemHeader() string {
 		spent,
 	}
 	if m.stats.hasLimits {
-		if lim := m.claudeLimits(6, true); lipgloss.Width(lim)+lipgloss.Width(tag)+5 <= m.w-artW-8 {
+		avail := m.w - artW - 8
+		if lim := m.fitLimits(avail); lipgloss.Width(lim)+lipgloss.Width(tag)+5 <= avail {
 			right[0] = lim + sFaint.Render("  ·  ") + tag
-		} else if lipgloss.Width(lim) <= m.w-artW-8 {
-			right[0] = lim
+		} else {
+			right[0] = m.fitLimits(m.w - artW - 2)
 		}
 	}
 	if artH < len(right) {

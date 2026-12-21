@@ -35,6 +35,7 @@ type Server struct {
 	Secrets     []string          `json:"secrets,omitempty"`
 	Claude      bool              `json:"claude"`
 	Cursor      bool              `json:"cursor"`
+	Codex       bool              `json:"codex"`
 	Tools       []string          `json:"tools,omitempty"`
 	Status      string            `json:"status,omitempty"`
 	Error       string            `json:"error,omitempty"`
@@ -68,6 +69,7 @@ func Load(st *store.Store) (*Config, error) {
 		}
 		var s Server
 		if json.Unmarshal([]byte(data), &s) == nil && s.Name != "" {
+			defaultCodex([]byte(data), &s)
 			c.Servers = append(c.Servers, s)
 		}
 	}
@@ -96,11 +98,32 @@ func (c *Config) importLegacy() error {
 	if err := json.Unmarshal(data, &legacy); err != nil {
 		return fmt.Errorf("%s: %w", legacyPath(), err)
 	}
-	c.Servers = legacy.Servers
+	var raw struct {
+		Servers []json.RawMessage `json:"servers"`
+	}
+	_ = json.Unmarshal(data, &raw)
+	c.Servers = nil
+	for i, s := range legacy.Servers {
+		if i < len(raw.Servers) {
+			defaultCodex(raw.Servers[i], &s)
+		} else if !s.Codex {
+			s.Codex = s.Claude || s.Cursor
+		}
+		c.Servers = append(c.Servers, s)
+	}
 	if err := c.Save(); err != nil {
 		return err
 	}
 	return os.Rename(legacyPath(), legacyPath()+".imported")
+}
+
+func defaultCodex(data []byte, s *Server) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) == nil {
+		if _, ok := raw["codex"]; !ok {
+			s.Codex = s.Claude || s.Cursor
+		}
+	}
 }
 
 func (c *Config) Save() error {

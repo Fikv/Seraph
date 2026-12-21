@@ -26,6 +26,12 @@ func TestExternalsAndImport(t *testing.T) {
 		"apex": {"url": "https://apex.dev/mcp", "headers": {"Authorization": "Bearer z"}},
 		"shared": {"command": "npx", "args": ["-y", "shared"]}
 	}}`), 0o600)
+	os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(`
+[mcp_servers.codex-only]
+command = "uvx"
+args = ["codex-only"]
+`), 0o600)
 	st, err := store.Open()
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +45,11 @@ func TestExternalsAndImport(t *testing.T) {
 	for _, e := range ext {
 		byName[e.Name] = e
 	}
-	if len(ext) != 4 || byName["mine"].Name != "" {
+	if len(ext) != 5 || byName["mine"].Name != "" {
 		t.Fatalf("externals = %+v", ext)
+	}
+	if cdx := byName["codex-only"]; !cdx.Has("codex") || cdx.Has("claude") || cdx.Server.Command != "uvx" {
+		t.Fatalf("codex-only = %+v", cdx)
 	}
 	if p := byName["penpot"]; p.Server.Transport != TransportHTTP || !p.Has("claude") || p.Has("cursor") || !p.ReachesWorkers() {
 		t.Fatalf("penpot = %+v", p)
@@ -68,7 +77,7 @@ func TestExternalsAndImport(t *testing.T) {
 	if a := Import(c, byName["apex"]); !a.Cursor || len(a.Secrets) != 1 {
 		t.Fatalf("apex = %+v", a)
 	}
-	if n := len(Externals(c)); n != 1 {
+	if n := len(Externals(c)); n != 2 {
 		t.Fatalf("imported servers stop being external, left %d", n)
 	}
 }

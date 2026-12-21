@@ -54,7 +54,7 @@ func testModel(t *testing.T) *Model {
 		t.Fatal(err)
 	}
 	m := newModel(mgr, Options{Repo: "/tmp/repo", Dir: "/tmp/repo", Agent: "claude", Approval: agent.ApprovalSafe, Version: "0.1.0"})
-	m.versions = map[string]string{"claude": "2.1.330", "cursor": "2026.11.19-f005e9d"}
+	m.versions = map[string]string{"claude": "2.1.330", "cursor": "2026.11.19-f005e9d", "codex": "0.179.0"}
 	m.plan = []orch.PlannedTask{
 		{Title: "First task with a long title " + strings.Repeat("a", 80), Task: strings.Repeat("do stuff ", 60), Agent: "claude"},
 		{Title: "Second", Task: "short", Agent: "cursor"},
@@ -68,13 +68,13 @@ func testModel(t *testing.T) *Model {
 		tools[i] = fmt.Sprintf("tool_number_%d", i)
 	}
 	m.mcp = &mcpState{search: newSearchInput(), busy: map[string]string{"beta": "testing"}, cfg: &mcp.Config{Servers: []mcp.Server{
-		{Name: "alpha", Transport: "stdio", Command: "npx", Args: []string{"-y", "@scope/" + strings.Repeat("very-long-package-", 5)}, Env: map[string]string{"API_KEY": "secret", "ROOT": strings.Repeat("/deep", 30)}, Secrets: []string{"API_KEY"}, Claude: true, Cursor: true, Status: "ok", Tools: tools, Description: strings.Repeat("describes things ", 20), CheckedAt: time.Now()},
-		{Name: "beta", Transport: "http", URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "x"}, Claude: true},
+		{Name: "alpha", Transport: "stdio", Command: "npx", Args: []string{"-y", "@scope/" + strings.Repeat("very-long-package-", 5)}, Env: map[string]string{"API_KEY": "secret", "ROOT": strings.Repeat("/deep", 30)}, Secrets: []string{"API_KEY"}, Claude: true, Cursor: true, Codex: true, Status: "ok", Tools: tools, Description: strings.Repeat("describes things ", 20), CheckedAt: time.Now()},
+		{Name: "beta", Transport: "http", URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "x"}, Claude: true, Codex: true},
 		{Name: "gamma-with-a-really-long-name-that-overflows", Transport: "stdio", Command: "uvx", Status: "error", Error: strings.Repeat("traceback line\t\r", 30)},
 	}}}
 	m.mcp.ext = []mcp.External{
 		{Name: "penpot", Targets: []string{"claude"}, Scope: "user", Server: mcp.Server{Name: "penpot", Transport: "http", URL: "http://localhost:9001/mcp/stream?userToken=SECRETTOKEN"}},
-		{Name: "shared-" + strings.Repeat("long", 10), Targets: []string{"claude", "cursor"}, Scope: "user", Server: mcp.Server{Name: "shared", Transport: "stdio", Command: "npx", Args: []string{"-y", "shared"}, Env: map[string]string{"API_KEY": "x"}}},
+		{Name: "shared-" + strings.Repeat("long", 10), Targets: []string{"claude", "cursor", "codex"}, Scope: "user", Server: mcp.Server{Name: "shared", Transport: "stdio", Command: "npx", Args: []string{"-y", "shared"}, Env: map[string]string{"API_KEY": "x"}}},
 		{Name: "medusa", Targets: []string{"claude"}, Scope: "local", Dir: "/home/u/projekty/" + strings.Repeat("deep/", 10), Server: mcp.Server{Name: "medusa", Transport: "sse", URL: "https://x/sse"}},
 	}
 	entry := mcp.Entry{Name: "io.github.acme/" + strings.Repeat("server", 10), Title: "Acme", Version: "1.0.0", Description: strings.Repeat("a registry description ", 15)}
@@ -109,6 +109,8 @@ func testModel(t *testing.T) *Model {
 	seedTeam(t, st, notes)
 	m.cursorModels = agent.ParseCursorModels("auto - Auto (default)\ngpt-5.3-codex-high - Codex 5.3 High\nclaude-opus-5-5-high - Claude Opus 5.5 1M High\ngemini-3.1-pro - Gemini 3.1 Pro\ngrok-4.7-high - Grok 4.7 High\nmuse-spark-1.3 - Muse Spark 1.3\nkimi-k3 - Kimi K3\nglm-5.2 - GLM 5.2\n" + strings.Repeat("x", 120) + " - " + strings.Repeat("Very long model name ", 8) + "\n")
 	st.SetSetting("limits:claude", `{"agent":"claude","windows":[{"window":"five_hour","utilization":0.62,"resets_at":"`+time.Now().Add(3*time.Hour).Format(time.RFC3339)+`"},{"window":"seven_day","utilization":0.91,"resets_at":"`+time.Now().Add(80*time.Hour).Format(time.RFC3339)+`"}],"captured":"`+time.Now().Format(time.RFC3339)+`"}`)
+	st.SetSetting("limits:cursor", `{"agent":"cursor","windows":[{"window":"auto","utilization":0.24,"resets_at":"`+time.Now().Add(10*24*time.Hour).Format(time.RFC3339)+`"},{"window":"api","utilization":0.05,"resets_at":"`+time.Now().Add(10*24*time.Hour).Format(time.RFC3339)+`"}],"captured":"`+time.Now().Format(time.RFC3339)+`"}`)
+	st.SetSetting("limits:codex", `{"agent":"codex","windows":[{"window":"five_hour","utilization":0.07,"resets_at":"`+time.Now().Add(4*time.Hour).Format(time.RFC3339)+`"},{"window":"seven_day","utilization":0.11,"resets_at":"`+time.Now().Add(6*24*time.Hour).Format(time.RFC3339)+`"}],"captured":"`+time.Now().Format(time.RFC3339)+`"}`)
 
 	wt, branch, err := workspace.Create(t.TempDir(), repo, "dfx001")
 	if err != nil {
@@ -494,7 +496,7 @@ func TestModelPickerFlow(t *testing.T) {
 	}
 	m.openModelPicker(scrBoard, m.setDefaultModel)
 	v = ansi.Strip(m.View())
-	for _, want := range []string{"Anthropic", "OpenAI", "Google", "Meta", "Moonshot AI", "5h", "62%", "7d", "91%"} {
+	for _, want := range []string{"Anthropic", "OpenAI", "Google", "Meta", "Moonshot AI", "5h", "62%", "7d", "91%", "auto", "24%", "api"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("picker lacks %q", want)
 		}
@@ -1086,6 +1088,32 @@ func TestResilienceScreen(t *testing.T) {
 	if got := interruptFilter(m, tea.InterruptMsg{}); fmt.Sprint(got) != "ctrl+c" {
 		t.Fatalf("SIGINT must become ctrl+c, got %v", got)
 	}
+}
+
+func TestTopLimitsShowAllAgents(t *testing.T) {
+	zone.NewGlobal()
+	want := []string{"62%", "91%", "24%", "5%", "7%", "11%"}
+	check := func(t *testing.T, label, view string) {
+		t.Helper()
+		plain := ansi.Strip(view)
+		for _, w := range want {
+			if !strings.Contains(plain, w) {
+				t.Errorf("%s lacks %s:\n%s", label, w, plain)
+			}
+		}
+	}
+	for _, sz := range [][2]int{{80, 24}, {90, 30}, {100, 30}, {120, 40}, {160, 45}} {
+		m := testModel(t)
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		m.scr = scrBoard
+		m.splashDone = true
+		check(t, fmt.Sprintf("board %dx%d", sz[0], sz[1]), m.View())
+	}
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.scr = scrSplash
+	m.splashDone = true
+	check(t, "splash 80x24", m.View())
 }
 
 func TestPanicKeepsRunning(t *testing.T) {
